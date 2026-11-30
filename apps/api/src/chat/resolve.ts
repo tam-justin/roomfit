@@ -39,10 +39,16 @@ export function resolveRef(room: Room, raw: string, kinds: readonly RefKind[]): 
   if (kinds.includes("window")) {
     room.windows.forEach((w, i) => pools.push({ kind: "window", id: w.id, label: `${w.kind} ${w.id}`, names: [w.kind, `${w.kind} ${i + 1}`] }));
   }
-  if (kinds.includes("wall")) room.walls.forEach((w) => pools.push({ kind: "wall", id: w.id, label: `wall ${w.id}`, names: ["wall"] }));
+  // Walls by the 1-based number the app shows ("wall 6" is the sixth wall, as in Fix walls), like doors and windows.
+  if (kinds.includes("wall")) room.walls.forEach((w, i) => pools.push({ kind: "wall", id: w.id, label: `wall ${i + 1}`, names: ["wall", `wall ${i + 1}`] }));
 
   const byId = pools.filter((p) => p.id.toLowerCase() === lower || `${p.kind} ${p.id}`.toLowerCase() === lower);
   if (byId.length === 1) return { ok: true, kind: byId[0]!.kind, id: byId[0]!.id };
+
+  // A numbered name ("wall 6", "door 2", "window 1") is exact; the loose match below would also take every
+  // "wall" for it (and "wall 1" would match "wall 10").
+  const numbered = pools.filter((p) => p.kind !== "item" && p.names.slice(1).some((n) => norm(n) === t));
+  if (numbered.length === 1) return { ok: true, kind: numbered[0]!.kind, id: numbered[0]!.id };
 
   // A bare type word ("chair") with several items of that type is ambiguous even if one is named just "Chair".
   const sameType = pools.filter((p) => p.kind === "item" && plural(norm(p.names[1]!)) === plural(t));

@@ -198,7 +198,7 @@ export function splitWall(room: Room, wallId: string, at?: number, newId?: strin
       const s = along(op.center);
       if (s > t) op.wall_id = id2;
       if (Math.abs(s - t) < op.width / 2) {
-        next.review.push(`${label} ${op.id} sits across the new corner on wall ${wallId}; check which wall it belongs to`);
+        next.review.push(`${label} ${op.id} sits across the new corner between walls ${idx + 1} and ${idx + 2}; check which wall it belongs to`);
       }
     }
   }

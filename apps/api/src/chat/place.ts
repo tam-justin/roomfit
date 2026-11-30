@@ -23,7 +23,7 @@ import {
 } from "@roomfit/geometry";
 import { blocking, cap, finish, issues, placeItem, type Issue } from "./checks.js";
 import type { Relation, Side } from "./commands.js";
-import { backWallId, castRay, itemPlace, the, wallFrame } from "./describe.js";
+import { backWallId, castRay, itemPlace, the, wallFrame, wallName } from "./describe.js";
 import type { ChatOutcome } from "./engine.js";
 import { listOptions, resolveRef, type RefKind } from "./resolve.js";
 
@@ -85,7 +85,7 @@ function target(ctx: RoomContext, kind: RefKind, id: string): Target {
   if (kind === "wall") {
     const w = room.walls.find((x) => x.id === id)!;
     const fr = wallFrame(ctx, w);
-    return { kind, id, name: `wall ${id}`, wall: w, center: fr.center, u: fr.u, n: fr.n, width: dist(w.a, w.b), poly: [w.a, w.b], item: null };
+    return { kind, id, name: wallName(room, id), wall: w, center: fr.center, u: fr.u, n: fr.n, width: dist(w.a, w.b), poly: [w.a, w.b], item: null };
   }
   const door = kind === "door" ? room.doors.find((d) => d.id === id)! : null;
   const win = kind === "window" ? room.windows.find((w) => w.id === id)! : null;
@@ -255,7 +255,7 @@ function buildGoal(ctx: RoomContext, item: Item, relation: Relation, t: Target |
     // A window: centred on it. A plain wall: keep the item's position along the wall as far as possible.
     const anchor = isWindow ? t.center : add(t.center, scale(t.u, dot(sub(item.center, t.center), t.u)));
     return {
-      label: isWindow ? `${rel === "under" ? "under" : "against the wall by"} ${t.name}` : `against wall ${wall.id}`,
+      label: isWindow ? `${rel === "under" ? "under" : "against the wall by"} ${t.name}` : `against ${wallName(room, wall.id)}`,
       accept: (f) => {
         if (backWallId(room, f) !== wall.id) return false;
         if (!isWindow) return true;

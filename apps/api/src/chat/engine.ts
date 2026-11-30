@@ -3,7 +3,7 @@ import type { Item, Room } from "@roomfit/schema";
 import { findSpots, formatArea, formatLength, normalizeAngle, roomContext, walkway, type RoomContext, type Units } from "@roomfit/geometry";
 import { added, finish, issues, placeItem } from "./checks.js";
 import { parseCommand, type ChatCommand, type Relation } from "./commands.js";
-import { itemPlace, sizeText, systemPrompt, the } from "./describe.js";
+import { itemPlace, nameWalls, sizeText, systemPrompt, the } from "./describe.js";
 import { relocate } from "./place.js";
 import { DEFAULT_HEIGHT, extractSize, listOptions, MAX_SIDE, MIN_SIDE, resolveRef } from "./resolve.js";
 
@@ -94,11 +94,11 @@ export async function runChat(input: ChatInput): Promise<ChatOutcome> {
 export function execute(ctx: RoomContext, cmd: ChatCommand, message: string, units: Units): ChatOutcome {
   switch (cmd.command) {
     case "clarify":
-      return { kind: "clarify", reply: cmd.question };
+      return { kind: "clarify", reply: nameWalls(ctx.room, cmd.question) };
     case "answer":
       // Fit questions are answered by findSpots only, never by the model's own guess.
       if (extractSize(message, units)) return findSpotTurn(ctx, { command: "find_spot", size: message, name: null }, message, units);
-      return { kind: "answer", reply: cmd.text };
+      return { kind: "answer", reply: nameWalls(ctx.room, cmd.text) };
     case "find_spot":
       return findSpotTurn(ctx, cmd, message, units);
     case "suggest_layout":

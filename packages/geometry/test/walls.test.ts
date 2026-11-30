@@ -63,6 +63,9 @@ describe("fix walls", () => {
     expect(r.doors[0]!.center).toEqual([1, 0]);
     expect(r.items[0]!.back_wall_id).toBe("w1-2");
     expect(r.review.some((x) => x.includes("d3"))).toBe(true);
+    // Walls by the numbers Fix walls shows (the two parts are walls 1 and 2), not by ID.
+    expect(r.review.find((x) => x.includes("d3"))).toContain("between walls 1 and 2");
+    expect(r.review.join(" ")).not.toMatch(/\bw1\b/);
     expect(buildBoundary(r.walls).closed).toBe(true);
     // Dragging the new corner outwards keeps the loop closed and the door on the second part moves with it.
     const r2 = moveCorner(r, { wallId: "w1", end: "b" }, [2, -0.5]);

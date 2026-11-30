@@ -4,7 +4,7 @@ import { convertScanResult, Room, type Item } from "@roomfit/schema";
 import { loadFixture, type FixtureName } from "@roomfit/schema/fixtures";
 import { describe, expect, it } from "vitest";
 import { parseCommand } from "../../src/chat/commands.js";
-import { describeRoom } from "../../src/chat/describe.js";
+import { describeRoom, nameWalls, systemPrompt } from "../../src/chat/describe.js";
 import { CHAT_BUDGET_MS, CHAT_THINKING, runChat, type ChatOutcome } from "../../src/chat/engine.js";
 import { extractSize, resolveRef } from "../../src/chat/resolve.js";
 import { finish, placeItem } from "../../src/chat/checks.js";
@@ -60,12 +60,22 @@ function changed(out: ChatOutcome): Room {
 describe("room description and prompt", () => {
   it("lists stable IDs, sizes in the user's units and places relative to walls", () => {
     const text = describeRoom(roomContext(bedroom()), "cm");
-    expect(text).toContain("- w1: 320 cm long, meets w0 and w2");
-    expect(text).toContain("- d0: door, 80 cm wide, on wall w3, centred 60 cm from the w0 corner");
-    expect(text).toContain("- win0: window, 100 cm wide, bottom edge 80 cm above the floor, on wall w1, centred 140 cm from the w2 corner");
-    expect(text).toMatch(/- i3: "Desk" \(desk\), 120 × 60 × 75 cm, back against wall w0, 80 cm from the w1 corner; front faces wall w2/);
-    expect(text).toMatch(/- i4: "Desk chair" \(chair\), 50 × 50 × 90 cm, free-standing/);
-    expect(describeRoom(roomContext(bedroom()), "ft")).toContain("- w0: 11′ 10″ long");
+    // Walls by the number the app shows (Fix walls' "Wall 2"), with the ID commands use alongside.
+    expect(text).toContain("- wall 2 (ID w1): 320 cm long, meets wall 1 and wall 3");
+    expect(text).toContain("- d0: door, 80 cm wide, on wall 4, centred 60 cm from the wall 1 corner");
+    expect(text).toContain("- win0: window, 100 cm wide, bottom edge 80 cm above the floor, on wall 2, centred 140 cm from the wall 3 corner");
+    expect(text).toMatch(/- i3: "Desk" \(desk\), 120 × 60 × 75 cm, back against wall 1, 80 cm from the wall 2 corner; front faces wall 3/);
+    expect(text).toMatch(/- i4: "Desk chair" \(chair\), 50 × 50 × 90 cm, free-standing, 63 cm from wall 1 and 115 cm from wall 2/);
+    expect(describeRoom(roomContext(bedroom()), "ft")).toContain("- wall 1 (ID w0): 11′ 10″ long");
+    // Only the wall list carries IDs; every place is described with "wall N".
+    expect(text.split("\n").filter((l) => !l.startsWith("- wall ")).join("\n")).not.toMatch(/\bw\d+\b/);
+  });
+
+  it("tells the model that users say 'wall N' and commands take the wall's ID", () => {
+    const prompt = systemPrompt(roomContext(bedroom()), "cm");
+    expect(prompt).toContain('the app and the user call them "wall 1", "wall 2"');
+    expect(prompt).toContain("In commands give that wall's ID from the list");
+    expect(prompt).toContain("never by ID");
   });
 
   it("sends the room, history and the message to the model as JSON", async () => {
@@ -111,7 +121,7 @@ describe("commands are applied only when the checks pass", () => {
     expectNoNewBad(room, after);
     // Everything else is untouched.
     expect(after.items.filter((i) => i.id !== "i3")).toEqual(room.items.filter((i) => i.id !== "i3"));
-    expect(out.reply).toMatch(/^Moved the desk under the window: it's now back against wall w1/);
+    expect(out.reply).toMatch(/^Moved the desk under the window: it's now back against wall 2, 80 cm from the wall 3 corner; front faces wall 4\. /);
     expect(out.reply).toContain("nothing new is in the way");
     expect(out).toMatchObject({ command: { command: "move", item: "i3", to: { target: "win0", relation: "under" } } });
   });
@@ -312,6 +322,69 @@ describe("references", () => {
     expect(resolveRef(room, "Desk chair", ["item"])).toEqual({ ok: true, kind: "item", id: "i4" });
     expect(resolveRef(room, "window", ["item", "door", "window", "wall"])).toEqual({ ok: true, kind: "window", id: "win0" });
     expect(resolveRef(room, "wall", ["wall"])).toMatchObject({ ok: false, reason: "ambiguous" });
+  });
+});
+
+describe("walls are named as the app shows them (wall 1…N, as in Fix walls)", () => {
+  const noIds = /\bw\d+\b/;
+
+  it("'put the bed against wall 2': the model sends wall 2's ID and the reply says wall 2", async () => {
+    const room = bedroom();
+    room.items = room.items.filter((i) => i.id === "i0");
+    // Recorded reply in the format the prompt asks for: the ID listed next to "wall 2".
+    const { out, ai } = await chat(room, "put the bed against wall 2", [say({ command: "move", item: "i0", to: { target: "w1", relation: "against" } })]);
+    expect(ai.calls[0]!.system).toContain("- wall 2 (ID w1): 320 cm long");
+    const bed = changed(out).items.find((i) => i.id === "i0")!;
+    expect(bed.back_wall_id).toBe("w1");
+    expect(out.reply).toMatch(/^Moved the bed against wall 2: it's now back against wall 2, \d+ cm from the wall [13] corner/);
+    expect(out.reply).not.toMatch(noIds);
+  });
+
+  it("a command that names the wall as the user did ('wall 2') resolves to the same wall", async () => {
+    const room = bedroom();
+    room.items = room.items.filter((i) => i.id === "i0");
+    const { out } = await chat(room, "put the bed against Wall 2", [say({ command: "move", item: "bed", to: { target: "Wall 2", relation: "against" } })]);
+    expect(changed(out).items.find((i) => i.id === "i0")!.back_wall_id).toBe("w1");
+    expect(out.reply).not.toMatch(noIds);
+  });
+
+  it("refusals name walls the same way", async () => {
+    const { out } = await chat(bedroom(), "move the bed against wall 1", [say({ command: "move", item: "i0", to: { target: "w0", relation: "against" } })]);
+    expect(out.kind).toBe("refused");
+    expect(out.reply).toMatch(/^I can't move the bed against wall 1: /);
+    expect(out.reply).not.toMatch(noIds);
+  });
+
+  it("fit answers name walls the same way", async () => {
+    const { out } = await chat(fixtureRoom("l-shape-office"), "will a 180 x 90 x 85 cm sofa fit?", [say({ command: "find_spot", size: "180 x 90 x 85 cm", name: "sofa" })]);
+    expect(out.reply).toMatch(/The best is .*wall \d/);
+    expect(out.reply).not.toMatch(noIds);
+  });
+
+  it("wall IDs in the model's own answer or question are rewritten to the app's names", async () => {
+    const room = bedroom();
+    expect(nameWalls(room, "The desk is against w0, 80 cm from the w1 corner. Wall w3 has the door.")).toBe(
+      "The desk is against wall 1, 80 cm from the wall 2 corner. Wall 4 has the door.",
+    );
+    // Other IDs and words are left alone.
+    expect(nameWalls(room, "win0 and d0 stay; w10 is not a wall here")).toBe("win0 and d0 stay; w10 is not a wall here");
+    const a = await chat(room, "where is the desk?", [say({ command: "answer", text: "The desk is against wall w0." })]);
+    expect(a.out).toEqual({ kind: "answer", reply: "The desk is against wall 1." });
+    const c = await chat(room, "move the chair to the wall", [say({ command: "clarify", question: "Which wall: w0 or w2?" })]);
+    expect(c.out).toEqual({ kind: "clarify", reply: "Which wall: wall 1 or wall 3?" });
+  });
+
+  it("resolveRef takes 'wall N' (1-based, as shown in the app) as well as the internal ID", () => {
+    const room = bedroom();
+    const kinds = ["item", "door", "window", "wall"] as const;
+    for (const text of ["wall 2", "Wall 2", "the wall 2", "w1", "wall w1"]) expect(resolveRef(room, text, kinds)).toEqual({ ok: true, kind: "wall", id: "w1" });
+    expect(resolveRef(room, "wall 4", ["wall"])).toEqual({ ok: true, kind: "wall", id: "w3" });
+    expect(resolveRef(room, "wall", ["wall"])).toEqual({ ok: false, reason: "ambiguous", options: ["wall 1", "wall 2", "wall 3", "wall 4"] });
+    expect(resolveRef(room, "wall 9", ["wall"])).toMatchObject({ ok: false });
+    // With 10+ walls, "wall 1" is the first wall, not also "wall 10".
+    const many = { ...room, walls: Array.from({ length: 11 }, (_, i) => ({ ...room.walls[0]!, id: `w${i}` })) };
+    expect(resolveRef(many, "wall 1", ["wall"])).toEqual({ ok: true, kind: "wall", id: "w0" });
+    expect(resolveRef(many, "wall 10", ["wall"])).toEqual({ ok: true, kind: "wall", id: "w9" });
   });
 });
 
