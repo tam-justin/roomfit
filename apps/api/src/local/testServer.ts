@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import pg from "pg";
-import { AiUnavailableError, createLogger, createS3Storage, createStorageFailureSwitches, loadConfig, runMigrations, type AiClient, type AiReply, type AiRequest, type Logger } from "@roomfit/adapters";
+import { AiUnavailableError, createLogger, createS3Storage, createStorageFailureSwitches, loadConfig, runMigrations, type AiClient, type AiReply, type AiRequest, type Logger, type PageFetcher } from "@roomfit/adapters";
 import { createFakeTurnstile, createStubScanWorker, type StubPlan } from "@roomfit/adapters/testing";
 import { loadFixture } from "@roomfit/schema/fixtures";
 import { DEFAULT_MIGRATIONS_DIR } from "../handlers/migrate.js";
@@ -88,6 +88,32 @@ const SEARCH_HITS: Record<string, object> = {
   "e2e-found-bookcase-10000001": { name: "E2E bookcase", width: 60, depth: 30, height: 90, units: "cm", variant: null },
 };
 
+/**
+ * Recorded page reads (Gemini URL Context) that succeed, by product identifier: the page "was fetched" and gives
+ * this size. Every other page read is blocked (see recordedReply).
+ */
+const PAGE_READS: Record<string, object> = {
+  "e2e-untitled-armchair-50000003": { name: "E2E armchair (page read)", width: 70, depth: 80, height: 95, units: "cm", variant: null },
+};
+
+/**
+ * Canned shop pages for the code-only title read (the `fetchPage` override), by exact URL. Only these e2e URLs
+ * answer; anything else is "no page", so the test server never fetches from the internet (and the real fetcher
+ * stays off: PRODUCT_PAGE_FETCH=off). `finalUrl` is where the store redirected the link.
+ */
+const CANNED_PAGES: Record<string, { title: string; finalUrl?: string }> = {
+  // IKEA's product titles carry the size: answered by code from the title, no AI.
+  "https://www.ikea.com/us/en/p/e2e-titled-bookcase-50000001/": { title: 'E2E BILLY bookcase, 31 1/2x11x79 1/2&quot;  - IKEA' },
+  // A stale product link that IKEA redirects to a category page.
+  "https://www.ikea.com/us/en/p/e2e-moved-shelf-50000002/": { title: "Bookcases &amp; shelving units - IKEA", finalUrl: "https://www.ikea.com/us/en/cat/bookcases-shelving-units-st002/" },
+  // A product page whose title has no size: the lookup goes on to the model's page read (PAGE_READS).
+  "https://www.ikea.com/us/en/p/e2e-untitled-armchair-50000003/": { title: "E2E armchair - IKEA" },
+};
+const fetchCannedPage: PageFetcher = async (url) => {
+  const page = CANNED_PAGES[url];
+  return page ? { finalUrl: page.finalUrl ?? url, status: 200, html: `<!doctype html><html><head><title>${page.title}</title></head><body></body></html>` } : null;
+};
+
 /** Product identifiers in the e2e links all start with this (e.g. https://www.ikea.com/us/en/p/e2e-…/). */
 const E2E_PRODUCT_ID = /\be2e-[a-z0-9-]+\b/;
 /** A page read for a product id starting with this never answers: the call runs into its deadline, like a hung Gemini call. */
@@ -100,8 +126,13 @@ const SLOW_PRODUCT = "e2e-slow-";
 function recordedReply(req: AiRequest): AiReply {
   const last = req.messages[req.messages.length - 1]?.text ?? "";
   const reply = (text: string, extra: Partial<AiReply> = {}): AiReply => ({ text, provider: "gemini", ...extra });
-  // Product pages: every store "blocks" the page read (URL Context retrieval fails), so lookups go on to a web search.
-  if (req.urlContext) return reply('{"error":"test server: the store blocked the page read"}', { urlRetrieval: ["error"] });
+  // Product pages: a recorded page read answers (PAGE_READS); every other store "blocks" the page read (URL Context
+  // retrieval fails), so lookups go on to a web search.
+  if (req.urlContext) {
+    const id = E2E_PRODUCT_ID.exec(last)?.[0];
+    const read = id ? PAGE_READS[id] : undefined;
+    return read ? reply(JSON.stringify(read), { urlRetrieval: ["success"] }) : reply('{"error":"test server: the store blocked the page read"}', { urlRetrieval: ["error"] });
+  }
   if (req.googleSearch) {
     const id = E2E_PRODUCT_ID.exec(last)?.[0];
     // The search prompt must name the product the link points at. If a prompt rewrite drops it, say so loudly in the
@@ -215,7 +246,7 @@ const s = await startServer({
     scanWorker,
     ai: fakeAi,
     log,
-    fetchPage: async () => null,
+    fetchPage: fetchCannedPage,
   },
   // 250 ms per policy second with 2 s polls: a worker poll every 0.5 s, task retries after 0.5 s and 2 s, and the
   // save step's retries spread over ~31 s (2+4+…+64 s), so a slow runner can't use them up before a drill ends.

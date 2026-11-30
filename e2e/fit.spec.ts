@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
+import { API_LOG_PATH } from "./env";
 import { apiGet, expect, openRoom, scannedRoom, setFailure, signIn, test, type Detail } from "./helpers";
 
 /**
@@ -83,6 +85,84 @@ test.describe("F4: product link → web search → paste details → typed size"
     await sizeForm(page).getByLabel("Depth").fill("30 cm");
     await sizeForm(page).getByLabel("Height").fill("45 cm");
     await findSpots(page);
+  });
+});
+
+test.describe("F5: IKEA links read by code from the page title first (the test server's canned pages)", () => {
+  let room: Awaited<ReturnType<typeof scannedRoom>>;
+  test.beforeAll(async ({ request }) => {
+    room = await scannedRoom(request, "f5", NAME);
+  });
+  test.beforeEach(async ({ page }) => {
+    await signIn(page, room.email);
+    await openRoom(page, room.roomId, NAME);
+    await page.getByRole("button", { name: "Will it fit?" }).click();
+  });
+  const panel = (page: Page) => page.getByRole("complementary", { name: "Will it fit" });
+  const sizeForm = (page: Page) => panel(page).getByRole("form", { name: "Size to fit" });
+
+  /** Paste a link and read it; resolves with the lookup's final reply (from the POST when it answered at once, else the last poll) and its id. */
+  async function readLink(page: Page, url: string) {
+    const done = async (r: import("@playwright/test").Response) => {
+      const isLookup = (r.request().method() === "GET" && /\/api\/rooms\/[^/]+\/product\/[^/]+$/.test(r.url())) || (r.request().method() === "POST" && /\/api\/rooms\/[^/]+\/product$/.test(r.url()));
+      return isLookup && ((await r.json()) as { state: string }).state !== "running";
+    };
+    const final = page.waitForResponse(done);
+    await panel(page).getByLabel("Paste a product link").fill(url);
+    await panel(page).getByRole("button", { name: "Read size" }).click();
+    return (await (await final).json()) as { lookupId: string; state: string; step: string; result: { ok: boolean; via?: string; name?: string; size?: number[]; reason?: string; canPaste?: boolean } };
+  }
+  /** The API's "product lookup finished" log line for this lookup: which step answered it. */
+  async function loggedPath(lookupId: string): Promise<string | undefined> {
+    let path: string | undefined;
+    await expect
+      .poll(() => {
+        const line = readFileSync(API_LOG_PATH, "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((l) => JSON.parse(l) as { msg?: string; lookupId?: string; path?: string })
+          .find((l) => l.msg === "product lookup finished" && l.lookupId === lookupId);
+        path = line?.path;
+        return path;
+      })
+      .not.toBeUndefined();
+    return path;
+  }
+
+  test("an IKEA page whose title has the size answers from the page in a moment, with no AI", async ({ page }) => {
+    const started = Date.now();
+    const lookup = await readLink(page, "https://www.ikea.com/us/en/p/e2e-titled-bookcase-50000001/");
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(lookup).toMatchObject({ state: "done", result: { ok: true, via: "page", name: "E2E BILLY bookcase" } });
+    // 31 1/2 x 11 x 79 1/2 in.
+    expect(lookup.result.size![0]).toBeCloseTo(31.5 * 0.0254, 3);
+    expect(lookup.result.size![1]).toBeCloseTo(11 * 0.0254, 3);
+    expect(lookup.result.size![2]).toBeCloseTo(79.5 * 0.0254, 3);
+    expect(await loggedPath(lookup.lookupId)).toBe("title");
+    const found = panel(page).getByRole("status", { name: "Product size" });
+    await expect(found).toContainText("E2E BILLY bookcase");
+    await expect(found).toContainText("From the product page");
+    await found.getByRole("button", { name: "Use these sizes" }).click();
+    await expect(sizeForm(page).getByLabel("Name")).toHaveValue("E2E BILLY bookcase");
+    await expect(sizeForm(page).getByLabel("Width")).not.toHaveValue("");
+  });
+
+  test("a link IKEA redirects to a category page says it's a list of products and offers the paste box", async ({ page }) => {
+    const lookup = await readLink(page, "https://www.ikea.com/us/en/p/e2e-moved-shelf-50000002/");
+    expect(lookup).toMatchObject({ result: { ok: false, canPaste: true } });
+    expect(await loggedPath(lookup.lookupId)).toBe("category");
+    await expect(panel(page).getByText("That link opens a list of products, not one product. Open the product you want and copy its link.")).toBeVisible();
+    await expect(panel(page).getByLabel("Paste the product details")).toBeVisible();
+    await expect(panel(page).getByRole("status", { name: "Product size" })).toHaveCount(0);
+  });
+
+  test("a page whose title has no size goes on to the model's page read (the recorded Gemini reply)", async ({ page }) => {
+    const lookup = await readLink(page, "https://www.ikea.com/us/en/p/e2e-untitled-armchair-50000003/");
+    expect(lookup).toMatchObject({ state: "done", result: { ok: true, via: "page", name: "E2E armchair (page read)", size: [0.7, 0.8, 0.95] } });
+    expect(await loggedPath(lookup.lookupId)).toBe("page");
+    const found = panel(page).getByRole("status", { name: "Product size" });
+    await expect(found).toContainText("E2E armchair (page read)");
+    await expect(found).toContainText("From the product page");
   });
 });
 
