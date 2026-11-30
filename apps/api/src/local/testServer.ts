@@ -1,3 +1,5 @@
+import { appendFileSync, mkdirSync } from "node:fs";
+import { dirname } from "node:path";
 import pg from "pg";
 import { AiUnavailableError, createLogger, createS3Storage, createStorageFailureSwitches, loadConfig, runMigrations, type AiClient, type AiReply, type AiRequest, type Logger } from "@roomfit/adapters";
 import { createFakeTurnstile, createStubScanWorker, type StubPlan } from "@roomfit/adapters/testing";
@@ -55,7 +57,18 @@ const CHAT_REPLIES: Record<string, object> = {
   "will a 50 x 40 x 50 cm stool fit?": { command: "find_spot", size: "50 x 40 x 50 cm", name: "stool" },
   // Preview: moving the desk chair opens up floor reachable from the door.
   "make more room to walk around": { command: "suggest_layout", goal: "more open floor reachable from the door" },
+  // Refused: the turned bed would overlap both nightstands.
+  "turn the bed 90 degrees": { command: "rotate", item: "bed", degrees: 90 },
+  // Clarify: there are two nightstands.
+  "turn the nightstand 90 degrees": { command: "rotate", item: "nightstand", degrees: 90 },
+  // Clarify: there is no sofa.
+  "turn the sofa 90 degrees": { command: "rotate", item: "sofa", degrees: 90 },
+  // Applied, but only after SLOW_REPLY_MS (see SLOW_CHAT): lets a test change the room while the turn is running.
+  "turn the desk chair 90 degrees, slowly": { command: "rotate", item: "desk chair", degrees: 90 },
 };
+/** Chat messages whose recorded reply arrives late, as a slow Gemini call would. */
+const SLOW_CHAT = new Set(["turn the desk chair 90 degrees, slowly"]);
+const SLOW_REPLY_MS = 3000;
 const CLARIFY = { command: "clarify", question: "Test server: which item do you mean?" };
 
 /**
@@ -68,6 +81,8 @@ const SEARCH_HITS: Record<string, object> = {
 
 /** Product identifiers in the e2e links all start with this (e.g. https://www.ikea.com/us/en/p/e2e-…/). */
 const E2E_PRODUCT_ID = /\be2e-[a-z0-9-]+\b/;
+/** A page read for a product id starting with this never answers: the call runs into its deadline, like a hung Gemini call. */
+const SLOW_PRODUCT = "e2e-slow-";
 
 /**
  * The kind of request is told from its flags, not its prompt text: URL Context = product page read, Google Search =
@@ -94,10 +109,21 @@ function recordedReply(req: AiRequest): AiReply {
   throw new Error("test server: unexpected AI request (no recorded reply for this kind); update recordedReply in testServer.ts");
 }
 
-/** The fake AI honours the Gemini failure drill (`POST /admin/failures`) the same way the real client does. */
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * The fake AI honours the Gemini failure drill (`POST /admin/failures`) and the request deadline (`timeoutMs`) the
+ * same way the real client does: both surface as AiUnavailableError.
+ */
 const fakeAi = (scope: { userId: string }): AiClient => ({
   async complete(req) {
     if (await failures.isOn("gemini", { userId: scope.userId })) throw new AiUnavailableError("Gemini unavailable (switched off)");
+    const last = req.messages[req.messages.length - 1]?.text ?? "";
+    if (req.urlContext && last.includes(SLOW_PRODUCT)) {
+      await sleep(req.timeoutMs ?? 12_000);
+      throw new AiUnavailableError("Gemini unavailable (timed out)");
+    }
+    if (req.thinking && SLOW_CHAT.has(last.trim().toLowerCase())) await sleep(SLOW_REPLY_MS);
     return recordedReply(req);
   },
 });
@@ -113,10 +139,29 @@ const PLAN_BY_EXTENSION: Record<string, StubPlan> = {
   m4v: { pollsToDone: 1_000_000 },
   "3gp": { terminalError: { code: "invalid_video", message: "Stub worker: the video couldn't be used (e2e)", retryable: false }, errorAtStep: "frames" },
 };
+/**
+ * A tag in the room's name picks the outcome too (it wins over the video type): `[e2e:slow]` takes about 6 s,
+ * `[e2e:open-wall]` scans to a room whose walls don't close (needs review), `[e2e:shallow-dresser]` to one with a
+ * size flagged for checking (needs review).
+ */
+const PLAN_BY_NAME_TAG: Record<string, StubPlan> = {
+  slow: { pollsToDone: 12 },
+  "open-wall": { result: loadFixture("open-wall") },
+  "shallow-dresser": { result: loadFixture("shallow-dresser") },
+};
+const names = new pg.Pool({ connectionString: config.databaseUrl, max: 1 });
+async function nameTagPlan(videoKey: string): Promise<StubPlan | undefined> {
+  const roomId = /^rooms\/([^/]+)\//.exec(videoKey)?.[1];
+  if (!roomId) return undefined;
+  const { rows } = await names.query<{ name: string }>("SELECT name FROM rooms WHERE id = $1", [roomId]);
+  const tag = /\[e2e:([a-z-]+)\]/.exec(rows[0]?.name ?? "")?.[1];
+  if (tag && !PLAN_BY_NAME_TAG[tag]) throw new Error(`test server: unknown room name tag [e2e:${tag}]`);
+  return tag ? PLAN_BY_NAME_TAG[tag] : undefined;
+}
 const scanWorker = createStubScanWorker({ storage, failures, result: () => loadFixture("rect-bedroom"), pollsToDone: 3 });
 const stubStart = scanWorker.start.bind(scanWorker);
 scanWorker.start = async (input) => {
-  const plan = PLAN_BY_EXTENSION[input.videoKey.split(".").pop() ?? ""];
+  const plan = (await nameTagPlan(input.videoKey)) ?? PLAN_BY_EXTENSION[input.videoKey.split(".").pop() ?? ""];
   if (plan) scanWorker.setPlan(input.attemptId, plan);
   return stubStart(input);
 };
@@ -127,7 +172,19 @@ scanWorker.start = async (input) => {
  * see that a save failed.
  */
 const SAVE_RETRY_PREFIX = "e2e-signals/scan-save-retry/";
-const baseLog = createLogger();
+/** With E2E_API_LOG set, every log line is also appended to that file (the log-format checks read it). */
+const logFile = process.env.E2E_API_LOG;
+if (logFile) mkdirSync(dirname(logFile), { recursive: true });
+const baseLog = createLogger((line, level) => {
+  (level === "info" ? process.stdout : process.stderr).write(`${line}\n`);
+  if (logFile) {
+    try {
+      appendFileSync(logFile, `${line}\n`);
+    } catch (e) {
+      process.stderr.write(`TEST SERVER: couldn't append to E2E_API_LOG: ${String(e)}\n`);
+    }
+  }
+});
 const log: Logger = {
   ...baseLog,
   warn(msg, fields) {
@@ -159,6 +216,7 @@ const s = await startServer({
 
 const shutdown = async () => {
   await s.close();
+  await names.end();
   process.exit(0);
 };
 process.on("SIGINT", shutdown);

@@ -1,16 +1,22 @@
 import { defineConfig, devices } from "@playwright/test";
-import { API_PORT, E2E_ADMIN, E2E_S3, WEB_PORT, WEB_URL } from "./e2e/env";
+import { API_LOG_PATH, API_PORT, E2E_ADMIN, E2E_S3, WEB_PORT, WEB_URL } from "./e2e/env";
 
 /**
  * End-to-end tests (`npm run test:e2e`). Starts the test API (stub scan worker, fake Turnstile, fake AI) on 8788
  * against its own database and bucket (roomfit_e2e / roomfit-e2e), and the Vite dev server on 5180 proxying /api
  * to it. Needs the docker Postgres + S3 (`npm run db:up`). Locally, servers already running on those ports are reused.
+ *
+ * Spec files run in parallel workers. Every test signs in its own account, so they don't share rooms or quotas,
+ * except the specs in SHARED_STATE: they change failure switches (one file in the bucket, written read-modify-write,
+ * so two writers at once could drop a switch) or the fixed admin account's rooms. Those run one at a time in the
+ * "shared-state" project, alongside the parallel ones.
  */
+const SHARED_STATE = /\/(chat|drills|failure|fit|scan|upload)\.spec\.ts$/;
 export default defineConfig({
   testDir: "e2e",
   globalSetup: "./e2e/globalSetup.ts",
   fullyParallel: false,
-  workers: 1,
+  workers: process.env.CI ? 2 : 4,
   forbidOnly: Boolean(process.env.CI),
   retries: 0,
   timeout: 90_000,
@@ -23,6 +29,10 @@ export default defineConfig({
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },
+  projects: [
+    { name: "parallel", testIgnore: SHARED_STATE },
+    { name: "shared-state", testMatch: SHARED_STATE, workers: 1 },
+  ],
   webServer: [
     {
       command: "npm run test-server -w @roomfit/api",
@@ -44,6 +54,7 @@ export default defineConfig({
         ADMIN_EMAILS: E2E_ADMIN,
         ADMIN_SCAN_ALLOWANCE: "100000",
         GLOBAL_DAILY_SCAN_CAP: "100000",
+        E2E_API_LOG: API_LOG_PATH,
       },
     },
     {

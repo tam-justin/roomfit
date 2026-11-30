@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { E2E_ADMIN, HUGE_VIDEO_BYTES, HUGE_VIDEO_PATH, LONG_VIDEO_PATH, SHORT_VIDEO_PATH, VIDEO_PATH } from "./env";
-import { apiCall, apiGet, deleteAllRooms, devLogin, expect, fakeTurnstile, signIn, startRoomScan, test, tokenOf, uniqueEmail, uploadViaApi, type Detail } from "./helpers";
+import { apiCall, apiGet, deleteAllRooms, devLogin, expect, fakeTurnstile, signIn, startRoomScan, test, tokenOf, uniqueEmail, uploadViaApi, waitForStatus, type Detail } from "./helpers";
 
 /** Fill the upload form up to the video; returns the requests that would create a room. */
 async function startUpload(page: Page) {
@@ -172,5 +172,118 @@ test.describe("U5: the daily scan limit", () => {
     } finally {
       await deleteAllRooms(request, E2E_ADMIN);
     }
+  });
+});
+
+test.describe("U3: the human check", () => {
+  async function fillForm(page: Page) {
+    await page.goto("/rooms/new");
+    await page.getByLabel("Room name").fill("E2E human check");
+    await page.locator('input[type="file"]').setInputFiles(VIDEO_PATH);
+    await expect(page.getByText("0:36")).toBeVisible();
+  }
+
+  test("the upload button stays disabled until the check passes", async ({ page, context }) => {
+    await fakeTurnstile(context, { token: null });
+    await signIn(page, uniqueEmail("u3wait"));
+    await fillForm(page);
+    await expect(page.getByTestId("turnstile")).toHaveText("Checking you're human…");
+    await expect(page.getByRole("button", { name: "Upload and scan" })).toBeDisabled();
+  });
+
+  test("a check the server rejects shows an error, makes no room, and asks for the check again", async ({ page, context, request, consoleErrors }) => {
+    consoleErrors.expect(/status of 403.*\/api\/rooms\)$/, "POST /rooms with a rejected Turnstile token answers 403");
+    await fakeTurnstile(context, { token: "invalid" });
+    const email = uniqueEmail("u3bad");
+    await signIn(page, email);
+    await fillForm(page);
+    await page.getByRole("button", { name: "Upload and scan" }).click();
+    const problem = page.getByRole("alert").filter({ hasText: "The “I'm human” check didn't pass" });
+    await expect(problem).toContainText("Run the check again, then upload.");
+    await expect(page).toHaveURL(/\/rooms\/new$/);
+    const token = await devLogin(request, email);
+    expect((await apiGet<{ rooms: unknown[] }>(request, token, "/rooms")).rooms).toEqual([]);
+  });
+
+  test("when the check can't load, the page says how to fix it and upload stays disabled", async ({ page, context, consoleErrors }) => {
+    consoleErrors.expect(/request failed: GET https:\/\/challenges\.cloudflare\.com\/.* net::ERR_BLOCKED_BY_CLIENT/, "the test blocks the Turnstile script, like a content blocker");
+    consoleErrors.expect(/Failed to load resource: net::ERR_BLOCKED_BY_CLIENT.*challenges\.cloudflare\.com/, "Chrome logs the blocked Turnstile script");
+    await context.route("https://challenges.cloudflare.com/**", (r) => r.abort("blockedbyclient"));
+    await signIn(page, uniqueEmail("u3block"));
+    await fillForm(page);
+    await expect(page.getByText("The human check couldn't load. Turn off content blockers for this page and reload.")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Upload and scan" })).toBeDisabled();
+  });
+
+  test("the API refuses a room without a check token", async ({ request }) => {
+    const token = await devLogin(request, uniqueEmail("u3api"));
+    const res = await apiCall(request, token, "POST", "/rooms", { name: "E2E no check", idempotencyKey: `e2e-nocheck-${Date.now()}`, contentType: "video/webm", sizeBytes: 100 });
+    expect(res.status()).toBe(403);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe("turnstile_required");
+  });
+
+  test("a room name is required and capped at 80 characters", async ({ page, context, request }) => {
+    await fakeTurnstile(context);
+    await signIn(page, uniqueEmail("u3name"));
+    await page.goto("/rooms/new");
+    await page.locator('input[type="file"]').setInputFiles(VIDEO_PATH);
+    await expect(page.getByTestId("turnstile")).toHaveText("Human check passed");
+    await page.getByLabel("Room name").fill("   ");
+    await expect(page.getByRole("button", { name: "Upload and scan" })).toBeDisabled();
+    await page.getByLabel("Room name").fill("x".repeat(100));
+    await expect(page.getByLabel("Room name")).toHaveValue("x".repeat(80));
+    const token = await devLogin(request, uniqueEmail("u3nameapi"));
+    const res = await apiCall(request, token, "POST", "/rooms", { name: "x".repeat(81), idempotencyKey: `e2e-long-${Date.now()}`, turnstileToken: "e2e", contentType: "video/webm" });
+    expect(res.status()).toBe(400);
+    expect(((await res.json()) as { error: { message: string } }).error.message).toContain("Room names can be up to 80 characters");
+  });
+});
+
+test.describe("U6: an interrupted upload", () => {
+  test("shows a retry path; Try again reuses the same room and the scan starts", async ({ page, context, request, consoleErrors }) => {
+    consoleErrors.expect(/request failed: POST http:\/\/localhost:9000\/.* net::ERR_FAILED/, "the test cuts off the video POST to storage");
+    consoleErrors.expect(/Failed to load resource: net::ERR_FAILED \(http:\/\/localhost:9000\//, "Chrome logs the cut-off upload");
+    await fakeTurnstile(context);
+    const email = uniqueEmail("u6");
+    await signIn(page, email);
+    await page.route("http://localhost:9000/**", (r) => (r.request().method() === "POST" ? r.abort("failed") : r.fallback()));
+    await page.goto("/rooms/new");
+    await page.getByLabel("Room name").fill("E2E interrupted");
+    await page.locator('input[type="file"]').setInputFiles(VIDEO_PATH);
+    await expect(page.getByTestId("turnstile")).toHaveText("Human check passed");
+    await page.getByRole("button", { name: "Upload and scan" }).click();
+
+    const problem = page.getByRole("alert").filter({ hasText: "Couldn't start the scan" });
+    await expect(problem).toContainText("The video upload stopped. Check your connection and try again.");
+    const token = await devLogin(request, email);
+    const before = (await apiGet<{ rooms: { id: string; status: string }[] }>(request, token, "/rooms")).rooms;
+    expect(before.map((r) => r.status)).toEqual(["uploading"]);
+
+    await page.unroute("http://localhost:9000/**");
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect(page).toHaveURL(`/rooms/${before[0]!.id}`, { timeout: 20_000 });
+    const after = (await apiGet<{ rooms: { id: string }[] }>(request, token, "/rooms")).rooms;
+    expect(after.map((r) => r.id)).toEqual([before[0]!.id]);
+    await waitForStatus(request, token, before[0]!.id, ["ready"]);
+  });
+
+  test("when creating the room fails on the server, the page says so and nothing is left behind", async ({ page, context, request, consoleErrors }) => {
+    consoleErrors.expect(/status of 500.*\/api\/rooms\)$/, "the test makes POST /rooms answer 500");
+    await fakeTurnstile(context);
+    const email = uniqueEmail("u6srv");
+    await signIn(page, email);
+    await page.route("**/api/rooms", (r) =>
+      r.request().method() === "POST" ? r.fulfill({ status: 500, contentType: "application/json", body: '{"error":{"code":"internal","message":"Something went wrong on our side.","retryable":true}}' }) : r.fallback(),
+    );
+    await page.goto("/rooms/new");
+    await page.getByLabel("Room name").fill("E2E server error");
+    await page.locator('input[type="file"]').setInputFiles(VIDEO_PATH);
+    await expect(page.getByTestId("turnstile")).toHaveText("Human check passed");
+    await page.getByRole("button", { name: "Upload and scan" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "Couldn't start the scan" })).toContainText("Something went wrong on our side.");
+    // The human check runs again (its token was used) and the button comes back.
+    await expect(page.getByRole("button", { name: "Upload and scan" })).toBeEnabled();
+    const token = await devLogin(request, email);
+    expect((await apiGet<{ rooms: unknown[] }>(request, token, "/rooms")).rooms).toEqual([]);
   });
 });

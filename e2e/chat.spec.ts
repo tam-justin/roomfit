@@ -1,6 +1,8 @@
 import type { Page } from "@playwright/test";
 import {
+  apiCall,
   apiGet,
+  apiOk,
   expect,
   fakeTurnstile,
   openAssistant,
@@ -255,4 +257,138 @@ test("C7: with the Gemini drill on the assistant says it's unavailable, and Try 
     // Never leave the drill on, whatever failed above.
     await setFailure(request, { name: "gemini", scope, on: false });
   }
+});
+
+test.describe("C4/C5: requests the assistant can't carry out as asked", () => {
+  async function chatRoom(page: Page, request: Parameters<typeof scannedRoom>[0], tag: string) {
+    const r = await scannedRoom(request, tag, "E2E question room");
+    await signIn(page, r.email);
+    await openRoom(page, r.roomId, "E2E question room");
+    await openAssistant(page);
+    return r;
+  }
+
+  test("C5: an ambiguous name ('the nightstand' with two of them) gets a clarifying question, and nothing changes", async ({ page, request }) => {
+    const { token, roomId } = await chatRoom(page, request, "c5amb");
+    await sendChat(page, "turn the nightstand 90 degrees");
+    await expect(assistantBubble(page, "Which one do you mean: Nightstand 1 or Nightstand 2?")).toHaveAttribute("data-tone", "clarify");
+    expect((await apiGet<Detail>(request, token, `/rooms/${roomId}`)).version).toBe(1);
+  });
+
+  test("C5: an item that isn't in the room gets a question listing what is", async ({ page, request }) => {
+    const { token, roomId } = await chatRoom(page, request, "c5unknown");
+    await sendChat(page, "turn the sofa 90 degrees");
+    await expect(assistantBubble(page, `I couldn't find "sofa" in this room. The furniture here is: Bed, Nightstand 1, Nightstand 2, Desk or Desk chair. Which one did you mean?`)).toHaveAttribute("data-tone", "clarify");
+    expect((await apiGet<Detail>(request, token, `/rooms/${roomId}`)).version).toBe(1);
+  });
+
+  test("C4: a turn that would break a rule is refused with the reasons, and the room is unchanged", async ({ page, request }) => {
+    const { token, roomId } = await chatRoom(page, request, "c4");
+    await sendChat(page, "turn the bed 90 degrees");
+    const bubble = assistantBubble(page, "I didn't turn the bed:");
+    await expect(bubble).toHaveAttribute("data-tone", "refused");
+    await expect(bubble.getByRole("list", { name: "Reasons" })).toContainText("The bed overlaps the nightstand 1");
+    expect((await apiGet<Detail>(request, token, `/rooms/${roomId}`)).version).toBe(1);
+  });
+
+  test("an empty or over-long message is refused by the API", async ({ request }) => {
+    const r = await scannedRoom(request, "c5len", "E2E question room");
+    const empty = await apiCall(request, r.token, "POST", `/rooms/${r.roomId}/chat`, { message: "   " });
+    expect(empty.status()).toBe(400);
+    expect(((await empty.json()) as { error: { message: string } }).error.message).toContain("Type a message");
+    const long = await apiCall(request, r.token, "POST", `/rooms/${r.roomId}/chat`, { message: "x".repeat(501) });
+    expect(long.status()).toBe(400);
+    expect(((await long.json()) as { error: { message: string } }).error.message).toContain("Messages can be up to 500 characters");
+  });
+});
+
+test.describe("C6: the room changes while a turn is running", () => {
+  test("the turn finishes as a stale reply, changes nothing, and offers the latest layout", async ({ page, request }) => {
+    const { email, token, roomId, detail } = await scannedRoom(request, "c6", "E2E stale chat");
+    await signIn(page, email);
+    await openRoom(page, roomId, "E2E stale chat");
+    await openAssistant(page);
+    // The recorded reply for this message takes 3 s; save another change meanwhile.
+    const posted = await sendChat(page, "turn the desk chair 90 degrees, slowly");
+    expect(posted.status()).toBe(202);
+    const layout = structuredClone(detail.layout!);
+    layout.items = layout.items.filter((i) => i.name !== "Nightstand 2");
+    await apiOk(request, token, "PUT", `/rooms/${roomId}/layout`, { baseVersion: 1, layout, units: "ft" });
+
+    const bubble = assistantBubble(page, "The room changed while I was thinking, so I didn't change anything. Please try again.");
+    await expect(bubble).toHaveAttribute("data-tone", "error", { timeout: 15_000 });
+    const dialog = page.getByRole("dialog", { name: "This room changed elsewhere" });
+    await expect(dialog).toContainText("(version 2)");
+    await dialog.getByRole("button", { name: "Load the latest" }).click();
+    await expect(page.getByTestId("item")).toHaveCount(detail.layout!.items.length - 1);
+    const after = await apiGet<Detail>(request, token, `/rooms/${roomId}`);
+    expect(after.version).toBe(2);
+    expect(after.layout!.items.find((i) => i.name === "Desk chair")!.angle).toBe(detail.layout!.items.find((i) => i.name === "Desk chair")!.angle);
+  });
+
+  test("a message sent from a tab that's behind is refused at once (409) and offers the latest layout", async ({ page, request, consoleErrors }) => {
+    consoleErrors.expect(/status of 409.*\/api\/rooms\/[^/]+\/chat\)$/, "POST /rooms/{id}/chat with an old baseVersion answers 409");
+    const { email, token, roomId, detail } = await scannedRoom(request, "c6b", "E2E stale chat");
+    await signIn(page, email);
+    await openRoom(page, roomId, "E2E stale chat");
+    await openAssistant(page);
+    await apiOk(request, token, "PUT", `/rooms/${roomId}/layout`, { baseVersion: 1, layout: detail.layout, units: "ft" });
+    const posted = await sendChat(page, "turn the desk chair 90 degrees");
+    expect(posted.status()).toBe(409);
+    await expect(assistantBubble(page, "The room changed while the assistant was thinking. Reload and ask again.")).toHaveAttribute("data-tone", "error");
+    await expect(page.getByRole("dialog", { name: "This room changed elsewhere" })).toBeVisible();
+    expect((await apiGet<Detail>(request, token, `/rooms/${roomId}`)).version).toBe(2);
+  });
+
+  test("unsaved edits block a message until they're saved; Save and send sends it on the new version", async ({ page, request }) => {
+    const { email, token, roomId, detail } = await scannedRoom(request, "c6c", "E2E stale chat");
+    await signIn(page, email);
+    await openRoom(page, roomId, "E2E stale chat");
+    await openAssistant(page);
+    await page.locator(`[data-testid="item"][data-item-id="${detail.layout!.items.find((i) => i.name === "Desk")!.id}"]`).focus();
+    await page.keyboard.press("ArrowLeft");
+    await page.getByLabel("Message").fill("turn the desk chair 90 degrees");
+    await page.getByRole("button", { name: "Send" }).click();
+    const notice = page.getByRole("region", { name: "Assistant" }).getByRole("alert");
+    await expect(notice).toContainText("You have unsaved changes. Save them first so the assistant works on the layout you see.");
+    await notice.getByRole("button", { name: "Save and send" }).click();
+    await expect(assistantBubble(page, "Turned the desk chair 90° counter-clockwise.")).toHaveAttribute("data-tone", "applied");
+    expect((await apiGet<Detail>(request, token, `/rooms/${roomId}`)).version).toBe(3);
+  });
+});
+
+test.describe("C11: where the assistant isn't available", () => {
+  test("a shared (signed-out) page shows the assistant as unavailable, with the reason", async ({ browser, request }) => {
+    const { token, roomId } = await scannedRoom(request, "c11", "E2E shared chat");
+    const { shareCode } = await apiOk<{ shareCode: string }>(request, token, "POST", `/rooms/${roomId}/share`);
+    const guest = await browser.newContext();
+    const page = await guest.newPage();
+    await page.goto(`/s/${shareCode}`);
+    await expect(page.getByRole("application", { name: "Floor plan of E2E shared chat" })).toBeVisible();
+    await page.getByRole("button", { name: "Assistant" }).click();
+    const panel = page.getByRole("region", { name: "Assistant" });
+    await expect(panel.getByLabel("Message")).toBeDisabled();
+    await expect(panel.getByRole("button", { name: "Send" })).toBeDisabled();
+    await expect(panel).toContainText("The assistant isn't connected for this room.");
+    await guest.close();
+  });
+
+  test("a dev sample room shows the assistant as unavailable, with the reason", async ({ page }) => {
+    await signIn(page, uniqueEmail("c11dev"));
+    await page.goto("/dev/room/1");
+    await expect(page.getByText("Dev sample, saved in this tab only")).toBeVisible();
+    await page.getByRole("button", { name: "Assistant" }).click();
+    const panel = page.getByRole("region", { name: "Assistant" });
+    await expect(panel.getByLabel("Message")).toBeDisabled();
+    await expect(panel).toContainText("The assistant needs the API. It isn't available on sample rooms.");
+  });
+});
+
+test("the chat rate limit answers 429 with a retry time after 20 messages", async ({ request }) => {
+  const { token, roomId } = await scannedRoom(request, "chatrate", "E2E rate room");
+  for (let i = 0; i < 20; i++) expect((await apiCall(request, token, "POST", `/rooms/${roomId}/chat`, { message: "move the desk" })).status()).toBe(202);
+  const res = await apiCall(request, token, "POST", `/rooms/${roomId}/chat`, { message: "move the desk" });
+  expect(res.status()).toBe(429);
+  expect(Number(res.headers()["retry-after"])).toBeGreaterThan(0);
+  expect(((await res.json()) as { error: { code: string; retryable: boolean } }).error).toMatchObject({ code: "rate_limited", retryable: true });
 });

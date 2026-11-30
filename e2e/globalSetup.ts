@@ -3,7 +3,7 @@ import { closeSync, existsSync, ftruncateSync, mkdirSync, openSync, readdirSync,
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { chromium } from "@playwright/test";
-import { HUGE_VIDEO_BYTES, HUGE_VIDEO_PATH, LONG_VIDEO_PATH, SHORT_VIDEO_PATH, VIDEO_PATH } from "./env";
+import { API_LOG_PATH, HUGE_VIDEO_BYTES, HUGE_VIDEO_PATH, LONG_VIDEO_PATH, SHORT_VIDEO_PATH, VIDEO_PATH } from "./env";
 
 /** `ffmpeg` on PATH, else the one Playwright downloads next to Chromium (used for its video recording). */
 function findFfmpeg(): string {
@@ -76,4 +76,6 @@ export default async function globalSetup() {
   ];
   for (const [path, seconds] of clips) if (!existsSync(path)) await makeVideo(path, seconds);
   makeSparse(HUGE_VIDEO_PATH, HUGE_VIDEO_BYTES);
+  // The test server appends to this; each run starts from an empty file (a reused server keeps appending to it).
+  writeFileSync(API_LOG_PATH, "");
 }
