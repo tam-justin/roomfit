@@ -197,7 +197,8 @@ export function splitWall(room: Room, wallId: string, at?: number, newId?: strin
       // Stored for good in room.review, so no IDs (users never see them) and no wall or door numbers (a later split
       // or an added opening renumbers them): the kind and the corner stay true.
       const kind = "kind" in op ? op.kind : "door";
-      next.review.push(`A ${kind} sits across the corner you added by splitting a wall; check which wall it belongs to`);
+      const reason = `A ${kind} sits across the corner you added by splitting a wall; check which wall it belongs to`;
+      if (!next.review.includes(reason)) next.review.push(reason);
     }
   }
   for (const it of next.items) {

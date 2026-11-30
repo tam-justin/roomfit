@@ -368,7 +368,8 @@ function placesYouCanName(room: Room): string {
   for (const kind of ["door", "window", "mirror"] as const) {
     const list = kind === "door" ? room.doors : room.windows.filter((w) => w.kind === kind);
     if (list.length === 1) parts.push(`the ${kind}`);
-    else if (list.length > 1) parts.push(`${kind} 1 to ${kind} ${list.length}`);
+    else if (list.length === 2) parts.push(`${kind} 1 or ${kind} 2`);
+    else if (list.length > 2) parts.push(`${kind} 1 to ${kind} ${list.length}`);
   }
   if (room.walls.length) parts.push(`a wall (wall 1 to wall ${room.walls.length})`);
   return `You can name ${listOptions(parts)}.`;

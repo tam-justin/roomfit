@@ -17,7 +17,7 @@ import {
   type RoomContext,
   type Units,
 } from "@roomfit/geometry";
-import { openingNumber, wallName } from "./names.js";
+import { openingName, openingNumber, wallName } from "./names.js";
 
 /** Walls closer than this to an item count as "against" it. */
 export const AGAINST = 0.1;
@@ -92,18 +92,26 @@ export function castRay(ctx: RoomContext, from: Vec2, dir: Vec2): { wallId: stri
   return best && { wallId: best.wallId, point: best.point };
 }
 
+/**
+ * The walls an item's place is told from: walls sorted by distance, those it touches, and the one it is described
+ * against first (the wall its back is against, else the nearest it touches, else the nearest wall). itemPlace and
+ * itemLabel both use it, so a "which one?" label names the same wall as the description.
+ */
+function placeWalls(room: Room, f: Footprint) {
+  const near = room.walls.map((w) => ({ w, d: rectWallDistance(f, w) })).sort((p, q) => p.d - q.d);
+  const touching = near.filter((n) => n.d < AGAINST);
+  const back = backWallId(room, f);
+  const first = touching.find((t) => t.w.id === back) ?? touching[0] ?? null;
+  return { near, touching, back, first };
+}
+
 /** Where an item is, relative to the walls: "back against wall 1, 160 cm from the wall 4 corner; front faces wall 3". */
 export function itemPlace(ctx: RoomContext, item: Pick<Item, "center" | "angle" | "size">, units: Units): string {
   const room = ctx.room;
   const f = footprint(item);
-  const near = room.walls
-    .map((w) => ({ w, d: rectWallDistance(f, w) }))
-    .sort((p, q) => p.d - q.d);
+  const { near, touching, back, first } = placeWalls(room, f);
   const parts: string[] = [];
-  const touching = near.filter((n) => n.d < AGAINST);
-  const back = backWallId(room, f);
-  if (touching.length) {
-    const first = touching.find((t) => t.w.id === back) ?? touching[0]!;
+  if (first) {
     const w = first.w;
     const L = dist(w.a, w.b);
     const u = scale(sub(w.b, w.a), 1 / Math.max(L, 1e-9));
@@ -130,6 +138,62 @@ function openingPlace(ctx: RoomContext, o: { wall_id: string | null; center: Vec
   return `on ${wallName(ctx.room, fr.wall.id)}, centred ${alongText(ctx.room, fr.wall, t, t, units)}`;
 }
 
+
+const ordinal = (n: number) => {
+  const s = n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
+  return `${n}${s}`;
+};
+
+/**
+ * An item as a user can tell it apart: its name, or for items sharing a name, the name with the wall its description
+ * starts from ("Desk chair (by wall 1)": the wall it is against, or the nearest one); when that still repeats, its
+ * place in the Furniture list ("Desk chair (2nd in the furniture list)"). resolveRef accepts these labels back.
+ */
+export function itemLabel(room: Room, it: Item): string {
+  const same = room.items.filter((o) => o.name.toLowerCase() === it.name.toLowerCase());
+  if (same.length <= 1) return it.name;
+  const hint = (o: Item) => {
+    const { near, first } = placeWalls(room, footprint(o));
+    const w = first?.w ?? near[0]?.w;
+    return w ? wallName(room, w.id) : null;
+  };
+  const mine = hint(it);
+  if (mine && same.filter((o) => hint(o) === mine).length === 1) return `${it.name} (by ${mine})`;
+  return `${it.name} (${ordinal(room.items.indexOf(it) + 1)} in the furniture list)`;
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * The model's own words (answer and clarify text) with any internal ID it used anyway replaced by the name users see:
+ * "w5" / "wall w5" → "wall 6", "d0" / "the door d0" → "the door" (or "door 1"), "win1" → "mirror 1", "i3" → "Desk".
+ * IDs inside URLs or file names (touching "/" or ".") are left alone, and a kind word that doesn't fit the ID
+ * ("the window i3") is kept rather than silently dropped.
+ */
+export function nameIds(room: Room, text: string): string {
+  const names = new Map<string, { kind: string | null; name: string }>();
+  for (const w of room.walls) names.set(w.id.toLowerCase(), { kind: "wall", name: wallName(room, w.id) });
+  for (const d of room.doors) names.set(d.id.toLowerCase(), { kind: "door", name: openingName(room, d.id) });
+  for (const w of room.windows) names.set(w.id.toLowerCase(), { kind: w.kind, name: openingName(room, w.id) });
+  for (const it of room.items) names.set(it.id.toLowerCase(), { kind: null, name: itemLabel(room, it) });
+  if (!names.size) return text;
+  const ids = [...names.keys()].sort((p, q) => q.length - p.length).map(escapeRe);
+  const re = new RegExp(String.raw`(?<![\w./-])(?:(the)\s+)?(?:(wall|door|window|mirror)\s+)?(${ids.join("|")})(?![\w-]|[./]\w)`, "gi");
+  return text.replace(re, (m: string, article: string | undefined, kind: string | undefined, id: string) => {
+    const hit = names.get(id.toLowerCase());
+    if (!hit) return m;
+    let out: string;
+    if (kind && kind.toLowerCase() !== hit.kind) {
+      // "the window i3": keep the words as written, replace only the ID.
+      out = `${m.slice(0, m.length - id.length)}${hit.name}`;
+    } else {
+      // "the w7 corner" keeps its article; "the d0" with a one-door name ("the door") doesn't double it.
+      out = article && !hit.name.startsWith("the ") ? `${article} ${hit.name}` : hit.name;
+    }
+    if (/^[A-Z]/.test(m)) out = out.charAt(0).toUpperCase() + out.slice(1);
+    return out;
+  });
+}
 
 /**
  * Compact room description for the model: names, sizes in the user's units, places relative to walls.
@@ -178,7 +242,9 @@ Commands (use exactly these shapes):
 Rules:
 - Furniture: use the item IDs listed below in commands. Never invent IDs, coordinates or sizes.
 - Walls, doors, windows and mirrors have no IDs here: refer to them exactly by their listed names ("wall 2", "door 1", "window 1", "mirror 1"), copying the number the user said ("wall 6" → "wall 6"). These are the names the app shows; code finds the matching one.
+- These numbers refer to the list below only. Earlier messages may use other numbers (walls get renumbered when they are edited); go by the list.
 - In "question" and "text", call furniture by its name and walls, doors, windows and mirrors by their listed names. Never show an ID to the user.
+- When you ask which one the user means, offer the options exactly as program code wrote them in its question (e.g. "Desk chair (by wall 1)"). When the user then picks one, copy that option's text exactly into "item" or "target"; code checks it.
 - If the user's words could mean more than one item (for example "the chair" when there are two chairs) and nothing earlier in the conversation settles it, put the user's words in "item" (e.g. "chair") instead of picking an ID.
 - "Will it fit?", "is there room for ...", "where could I put a ..." with a size → find_spot, copying the size text from the user. Without a size → clarify asking for the size.
 - "under the window" → move with relation "under" and the window's name (e.g. "window 1"). "against wall 3" → relation "against" with target "wall 3". "in the middle of the room" → relation "center of room" with target null. "next to X" → place_near.

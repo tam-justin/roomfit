@@ -82,6 +82,17 @@ describe("upload", () => {
     delete window.turnstile;
   });
 
+  /** After a quota refusal: the human check ran again and the next submit is a new upload (new key, new token). */
+  const expectFreshStart = async (api: ReturnType<typeof mockApi>, user: ReturnType<typeof userEvent.setup>) => {
+    await waitFor(() => expect(window.turnstile!.reset).toHaveBeenCalled());
+    const before = api.called("POST /rooms").length;
+    await user.click(screen.getByRole("button", { name: "Upload and scan" }));
+    await waitFor(() => expect(api.called("POST /rooms")).toHaveLength(before + 1));
+    const [first, next] = [api.called("POST /rooms")[0]!, api.called("POST /rooms")[before]!];
+    expect(next.body.idempotencyKey).not.toBe(first.body.idempotencyKey);
+    expect(next.body.turnstileToken).not.toBe(first.body.turnstileToken);
+  };
+
   const setup = (routes: Parameters<typeof mockApi>[0] = {}) => {
     const api = mockApi({ ...routes });
     const user = userEvent.setup({ applyAccept: false });
@@ -172,8 +183,8 @@ describe("upload", () => {
     expect(FakeXhr.last).toBeNull(); // the S3 upload never started
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
     expect(api.called(`POST /rooms/${ROOM_ID}/scan`)).toHaveLength(0);
-    // Not offered as a retry: it would be refused again until tomorrow.
-    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    // A later try is a fresh upload, not a replay of this one.
+    await expectFreshStart(api, user);
   });
 
   it("race: the reservation passes, the upload finishes, then the scan start hits the limit: message shown, room removed", async () => {
@@ -193,7 +204,39 @@ describe("upload", () => {
     expect(screen.queryByText("Room page")).not.toBeInTheDocument();
     // The room that can't be scanned today is deleted, so the rooms list has no "Waiting for video" leftover.
     await waitFor(() => expect(api.called(`DELETE /rooms/${ROOM_ID}`)).toHaveLength(1));
-    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    // That room is gone, so a later try starts a new upload.
+    await expectFreshStart(api, user);
+  });
+
+  it("race: a failed cleanup DELETE still shows the limit message", async () => {
+    const { api, user } = setup({
+      "POST /rooms": { status: 201, body: reservation },
+      [`POST /rooms/${ROOM_ID}/scan`]: () => apiError(429, "global_scan_quota", "Roomfit has reached today's scan limit. Try again tomorrow (UTC)."),
+      [`DELETE /rooms/${ROOM_ID}`]: () => apiError(500, "internal", "Something went wrong.", true),
+    });
+    await user.type(screen.getByLabelText("Room name"), "Dorm");
+    await user.upload(screen.getByLabelText("Video"), video());
+    await user.click(await screen.findByRole("button", { name: "Upload and scan" }));
+    await waitFor(() => expect(FakeXhr.last).not.toBeNull());
+    FakeXhr.last!.finish();
+    expect(await screen.findByText("Roomfit is at today's scan limit")).toBeInTheDocument();
+    expect(screen.getByText("Roomfit has reached today's scan limit. Try again tomorrow (UTC).")).toBeInTheDocument();
+    expect(api.called(`DELETE /rooms/${ROOM_ID}`)).toHaveLength(1);
+    expect(screen.queryByText("Something went wrong.")).not.toBeInTheDocument();
+  });
+
+  it("a scan start error that isn't the limit keeps the room (no DELETE)", async () => {
+    const { api, user } = setup({
+      "POST /rooms": { status: 201, body: reservation },
+      [`POST /rooms/${ROOM_ID}/scan`]: () => apiError(409, "upload_missing", "We haven't received the video yet. Finish the upload, then start the scan.", true),
+    });
+    await user.type(screen.getByLabelText("Room name"), "Dorm");
+    await user.upload(screen.getByLabelText("Video"), video());
+    await user.click(await screen.findByRole("button", { name: "Upload and scan" }));
+    await waitFor(() => expect(FakeXhr.last).not.toBeNull());
+    FakeXhr.last!.finish();
+    expect(await screen.findByText("We haven't received the video yet. Finish the upload, then start the scan.")).toBeInTheDocument();
+    expect(api.calls.some((c) => c.method === "DELETE")).toBe(false);
   });
 
   it("the global daily cap is refused at the reservation the same way", async () => {

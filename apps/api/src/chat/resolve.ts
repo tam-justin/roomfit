@@ -1,6 +1,7 @@
 import type { Room } from "@roomfit/schema";
 import { parseSize, type Units } from "@roomfit/geometry";
-import { itemLabel, openingNumber, openingOption, wallName } from "./names.js";
+import { itemLabel } from "./describe.js";
+import { openingNumber, openingOption, wallName } from "./names.js";
 
 export type RefKind = "item" | "door" | "window" | "wall";
 
@@ -40,6 +41,12 @@ export function resolveRef(room: Room, raw: string, kinds: readonly RefKind[]): 
 
   const byId = pools.filter((p) => p.id.toLowerCase() === lower || `${p.kind} ${p.id}`.toLowerCase() === lower);
   if (byId.length === 1) return { ok: true, kind: byId[0]!.kind, id: byId[0]!.id };
+
+  // An option from a "which one?" question passed back ("Desk chair (by wall 1)", "door 2 (on wall 4)"), with or
+  // without the brackets. Only labels that say more than the plain name, so "chair" stays ambiguous below.
+  const bare = (s: string) => norm(s.replace(/[()]/g, " "));
+  const byLabel = pools.filter((p) => p.label !== p.names[0] && bare(p.label) === bare(text));
+  if (byLabel.length === 1) return { ok: true, kind: byLabel[0]!.kind, id: byLabel[0]!.id };
 
   // A bare type word ("chair") with several items of that type is ambiguous even if one is named just "Chair".
   const sameType = pools.filter((p) => p.kind === "item" && plural(norm(p.names[1]!)) === plural(t));

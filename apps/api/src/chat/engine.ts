@@ -3,8 +3,7 @@ import type { Item, Room } from "@roomfit/schema";
 import { findSpots, formatArea, formatLength, normalizeAngle, roomContext, walkway, type RoomContext, type Units } from "@roomfit/geometry";
 import { added, finish, issues, placeItem } from "./checks.js";
 import { parseCommand, type ChatCommand, type Relation } from "./commands.js";
-import { itemPlace, sizeText, systemPrompt, the } from "./describe.js";
-import { nameIds } from "./names.js";
+import { itemPlace, nameIds, sizeText, systemPrompt, the } from "./describe.js";
 import { relocate } from "./place.js";
 import { DEFAULT_HEIGHT, extractSize, listOptions, MAX_SIDE, MIN_SIDE, notFoundText, resolveRef } from "./resolve.js";
 
@@ -55,7 +54,8 @@ const NOT_UNDERSTOOD =
   'Sorry, I didn\'t catch that. Could you say it another way? For example "move the desk under the window" or "will a 180 x 90 x 85 cm sofa fit?"';
 
 /**
- * One chat turn. The model only picks a command and names things by ID; code resolves the references,
+ * One chat turn. The model only picks a command and names things (item IDs; walls, doors and windows by the names
+ * users see); code resolves the references,
  * computes positions with the geometry checks, and refuses only what can't physically go there or would block a door
  * (other new problems are named in the reply).
  * Throws AiUnavailableError (from the AI client) when no model is reachable.
