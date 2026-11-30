@@ -1,5 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
-import { API_PORT, E2E_ADMIN, WEB_PORT, WEB_URL } from "./e2e/env";
+import { API_PORT, E2E_ADMIN, E2E_S3, WEB_PORT, WEB_URL } from "./e2e/env";
 
 /**
  * End-to-end tests (`npm run test:e2e`). Starts the test API (stub scan worker, fake Turnstile, fake AI) on 8788
@@ -35,7 +35,11 @@ export default defineConfig({
       env: {
         API_PORT: String(API_PORT),
         DATABASE_URL: "postgres://roomfit:roomfit@localhost:5433/roomfit_e2e",
-        S3_BUCKET: "roomfit-e2e",
+        S3_BUCKET: E2E_S3.bucket,
+        S3_ENDPOINT: E2E_S3.endpoint,
+        S3_REGION: E2E_S3.region,
+        S3_ACCESS_KEY: E2E_S3.accessKeyId,
+        S3_SECRET_KEY: E2E_S3.secretAccessKey,
         WEB_ORIGIN: WEB_URL,
         ADMIN_EMAILS: E2E_ADMIN,
         ADMIN_SCAN_ALLOWANCE: "100000",

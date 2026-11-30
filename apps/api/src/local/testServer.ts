@@ -1,14 +1,14 @@
 import pg from "pg";
-import { createS3Storage, createStorageFailureSwitches, loadConfig, runMigrations } from "@roomfit/adapters";
-import { createFakeAi, createFakeTurnstile, createStubScanWorker } from "@roomfit/adapters/testing";
+import { AiUnavailableError, createLogger, createS3Storage, createStorageFailureSwitches, loadConfig, runMigrations, type AiClient, type AiReply, type AiRequest, type Logger } from "@roomfit/adapters";
+import { createFakeTurnstile, createStubScanWorker, type StubPlan } from "@roomfit/adapters/testing";
 import { loadFixture } from "@roomfit/schema/fixtures";
 import { DEFAULT_MIGRATIONS_DIR } from "../handlers/migrate.js";
 import { startServer } from "./server.js";
 
 /**
  * Test entrypoint for Playwright and CI: the same server with the stub scan worker (synthetic rect-bedroom
- * result), a fake Turnstile (any token passes except "invalid") and a fake AI, plus fast workflow timings
- * (polls every 0.5 s). No env switch selects these: only this file does. Listens on API_PORT or 8788.
+ * result), a fake Turnstile (any token passes except "invalid") and a fake AI with recorded replies, plus fast
+ * workflow timings (polls every 0.5 s; see `timing` below). No env switch selects these: only this file does. Listens on API_PORT or 8788.
  * Uses its own database (roomfit_e2e, created and migrated on boot) and bucket (roomfit-e2e), never the dev data.
  */
 // No .env.local here: CI/Playwright pass env explicitly; defaults point at the docker-compose services.
@@ -37,12 +37,107 @@ await runMigrations({ connectionString: config.databaseUrl, dir: DEFAULT_MIGRATI
 const storage = createS3Storage(config.s3);
 const failures = createStorageFailureSwitches(storage, { cacheMs: 1000 });
 
-// Fake AI: chat always asks a clarifying question; product links can't be read (typed size path).
-const fakeAi = () =>
-  createFakeAi([
-    (req) => (req.urlContext ? '{"error":"test server: product pages are not fetched"}' : '{"command":"clarify","question":"Test server: which item do you mean?"}'),
-    '{"command":"clarify","question":"Test server: which item do you mean?"}',
-  ]);
+/**
+ * Recorded chat replies, keyed by the user's exact message (lower case). The model only picks a command; the chat
+ * engine resolves names, computes positions and checks the result, as with Gemini. Anything else gets a clarifying
+ * question. The outcomes below are for the rect-bedroom fixture.
+ */
+const CHAT_REPLIES: Record<string, object> = {
+  // Applied: a square chair turned 90° keeps its footprint.
+  "turn the desk chair 90 degrees": { command: "rotate", item: "desk chair", degrees: 90 },
+  // Applied (covers part of the window, which is only a heads-up).
+  "move the desk chair under the window": { command: "move", item: "desk chair", to: { target: "window", relation: "under" } },
+  // Applied: free-standing beside the bed.
+  "put the desk chair next to the bed": { command: "place_near", item: "desk chair", target: "bed", side: null },
+  // Preview (removals are confirmed).
+  "remove the desk chair": { command: "remove", item: "desk chair" },
+  // Answer with spots from findSpots.
+  "will a 50 x 40 x 50 cm stool fit?": { command: "find_spot", size: "50 x 40 x 50 cm", name: "stool" },
+  // Preview: moving the desk chair opens up floor reachable from the door.
+  "make more room to walk around": { command: "suggest_layout", goal: "more open floor reachable from the door" },
+};
+const CLARIFY = { command: "clarify", question: "Test server: which item do you mean?" };
+
+/**
+ * Recorded web-search hits for product lookups, by the product identifier the API takes from the link (the last
+ * path segment). Every other search finds nothing.
+ */
+const SEARCH_HITS: Record<string, object> = {
+  "e2e-found-bookcase-10000001": { name: "E2E bookcase", width: 60, depth: 30, height: 90, units: "cm", variant: null },
+};
+
+/** Product identifiers in the e2e links all start with this (e.g. https://www.ikea.com/us/en/p/e2e-…/). */
+const E2E_PRODUCT_ID = /\be2e-[a-z0-9-]+\b/;
+
+/**
+ * The kind of request is told from its flags, not its prompt text: URL Context = product page read, Google Search =
+ * product web search, chat turns ask for a thinking level, and the remaining JSON request is pasted product text.
+ */
+function recordedReply(req: AiRequest): AiReply {
+  const last = req.messages[req.messages.length - 1]?.text ?? "";
+  const reply = (text: string, extra: Partial<AiReply> = {}): AiReply => ({ text, provider: "gemini", ...extra });
+  // Product pages: every store "blocks" the page read (URL Context retrieval fails), so lookups go on to a web search.
+  if (req.urlContext) return reply('{"error":"test server: the store blocked the page read"}', { urlRetrieval: ["error"] });
+  if (req.googleSearch) {
+    const id = E2E_PRODUCT_ID.exec(last)?.[0];
+    // The search prompt must name the product the link points at. If a prompt rewrite drops it, say so loudly in the
+    // server log (the API turns a failed search into "type the size", which would hide the cause).
+    if (!id) console.error("TEST SERVER: no e2e product identifier in the web-search prompt; update recordedReply in testServer.ts");
+    const hit = id ? SEARCH_HITS[id] : undefined;
+    return hit ? reply(JSON.stringify(hit), { searchQueries: [`e2e search ${id}`] }) : reply('{"error":"test server: nothing found"}', { searchQueries: ["e2e search"] });
+  }
+  if (req.thinking) return reply(JSON.stringify(CHAT_REPLIES[last.trim().toLowerCase()] ?? CLARIFY));
+  if (req.json) {
+    // Pasted product text the code couldn't read: the model finds no size either.
+    return reply('{"name":null,"width":null,"depth":null,"height":null,"units":"cm","variant":null}');
+  }
+  throw new Error("test server: unexpected AI request (no recorded reply for this kind); update recordedReply in testServer.ts");
+}
+
+/** The fake AI honours the Gemini failure drill (`POST /admin/failures`) the same way the real client does. */
+const fakeAi = (scope: { userId: string }): AiClient => ({
+  async complete(req) {
+    if (await failures.isOn("gemini", { userId: scope.userId })) throw new AiUnavailableError("Gemini unavailable (switched off)");
+    return recordedReply(req);
+  },
+});
+
+/**
+ * The stub worker's outcome is picked by the uploaded video's type (the room's video key ends in its extension),
+ * so a test can make each kind of room through the normal upload: WebM/MP4 scan to the rect bedroom (ready),
+ * QuickTime to a room whose AI review was skipped (needs review), M4V never finishes (stays scanning until it
+ * times out or the room is deleted) and 3GP fails as an unusable video (refunded, so it doesn't use up a scan).
+ */
+const PLAN_BY_EXTENSION: Record<string, StubPlan> = {
+  mov: { result: loadFixture("review-skipped"), reviewSkipped: true },
+  m4v: { pollsToDone: 1_000_000 },
+  "3gp": { terminalError: { code: "invalid_video", message: "Stub worker: the video couldn't be used (e2e)", retryable: false }, errorAtStep: "frames" },
+};
+const scanWorker = createStubScanWorker({ storage, failures, result: () => loadFixture("rect-bedroom"), pollsToDone: 3 });
+const stubStart = scanWorker.start.bind(scanWorker);
+scanWorker.start = async (input) => {
+  const plan = PLAN_BY_EXTENSION[input.videoKey.split(".").pop() ?? ""];
+  if (plan) scanWorker.setPlan(input.attemptId, plan);
+  return stubStart(input);
+};
+
+/**
+ * Signals for the tests, written to the bucket (tests read them with the storage adapter): each retry of an
+ * attempt's save step (re)writes `e2e-signals/scan-save-retry/<attemptId>.json` with the retry number, so a test can
+ * see that a save failed.
+ */
+const SAVE_RETRY_PREFIX = "e2e-signals/scan-save-retry/";
+const baseLog = createLogger();
+const log: Logger = {
+  ...baseLog,
+  warn(msg, fields) {
+    baseLog.warn(msg, fields);
+    if (msg === "workflow step retry" && fields?.step === "scan-save" && typeof fields.attemptId === "string") {
+      const key = `${SAVE_RETRY_PREFIX}${fields.attemptId}.json`;
+      void storage.put(key, JSON.stringify({ retry: fields.retry, at: new Date().toISOString() }), "application/json").catch(() => {});
+    }
+  },
+};
 
 const s = await startServer({
   config,
@@ -51,10 +146,14 @@ const s = await startServer({
     storage,
     failures,
     turnstile: createFakeTurnstile(),
-    scanWorker: createStubScanWorker({ storage, failures, result: () => loadFixture("rect-bedroom"), pollsToDone: 3 }),
-    ai: () => fakeAi(),
+    scanWorker,
+    ai: fakeAi,
+    log,
   },
-  timing: { msPerSecond: 25 },
+  // 250 ms per policy second with 2 s polls: a worker poll every 0.5 s, task retries after 0.5 s and 2 s, and the
+  // save step's retries spread over ~31 s (2+4+…+64 s), so a slow runner can't use them up before a drill ends.
+  // The 45-minute worker deadline becomes ~11 minutes.
+  timing: { msPerSecond: 250, pollIntervalSeconds: 2 },
   sweepEveryMs: 5000,
 });
 

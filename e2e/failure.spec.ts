@@ -1,6 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { E2E_ADMIN } from "./env";
-import { deleteAllRooms, fakeTurnstile, signIn, uploadRoom } from "./helpers";
+import { deleteAllRooms, expect, fakeTurnstile, signIn, test, uploadRoom } from "./helpers";
 
 async function activeSwitches(page: Page) {
   await page.goto("/admin");

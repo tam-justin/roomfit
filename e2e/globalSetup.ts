@@ -1,11 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, ftruncateSync, mkdirSync, openSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { chromium } from "@playwright/test";
-import { VIDEO_PATH } from "./env";
-
-const SECONDS = 36;
+import { HUGE_VIDEO_BYTES, HUGE_VIDEO_PATH, LONG_VIDEO_PATH, SHORT_VIDEO_PATH, VIDEO_PATH } from "./env";
 
 /** `ffmpeg` on PATH, else the one Playwright downloads next to Chromium (used for its video recording). */
 function findFfmpeg(): string {
@@ -31,11 +29,11 @@ function findFfmpeg(): string {
 }
 
 /**
- * Makes a tiny 36-second WebM (64x48, one frame a second) for the upload tests: the upload page reads the
- * duration in the browser and only accepts 30–120 s. JPEG frames come from a Chromium screenshot because
+ * Makes a tiny WebM (64x48, one frame a second) of the given length for the upload tests: the upload page reads
+ * the duration in the browser and only accepts 30–120 s. JPEG frames come from a Chromium screenshot because
  * Playwright's ffmpeg build only decodes MJPEG.
  */
-async function makeVideo(out: string) {
+async function makeVideo(out: string, seconds: number) {
   const ffmpeg = findFfmpeg();
   const browser = await chromium.launch();
   try {
@@ -44,7 +42,7 @@ async function makeVideo(out: string) {
     const jpeg = await page.screenshot({ type: "jpeg" });
     mkdirSync(dirname(out), { recursive: true });
     const frames = `${out}.mjpeg`;
-    writeFileSync(frames, Buffer.concat(Array.from({ length: SECONDS }, () => jpeg)));
+    writeFileSync(frames, Buffer.concat(Array.from({ length: seconds }, () => jpeg)));
     // No -c:v: the WebM muxer picks whichever VP8/VP9 encoder this ffmpeg build has.
     execFileSync(ffmpeg, ["-y", "-loglevel", "error", "-f", "image2pipe", "-c:v", "mjpeg", "-framerate", "1", "-i", frames, "-b:v", "20k", "-f", "webm", out], {
       stdio: ["ignore", "ignore", "inherit"],
@@ -55,6 +53,27 @@ async function makeVideo(out: string) {
   }
 }
 
+/**
+ * A sparse file of `bytes` (takes no disk space): the upload page rejects anything over 1.5 GB from the file's size
+ * before it reads any of it.
+ */
+function makeSparse(out: string, bytes: number) {
+  if (existsSync(out) && statSync(out).size === bytes) return;
+  mkdirSync(dirname(out), { recursive: true });
+  const fd = openSync(out, "w");
+  try {
+    ftruncateSync(fd, bytes);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export default async function globalSetup() {
-  if (!existsSync(VIDEO_PATH)) await makeVideo(VIDEO_PATH);
+  const clips: [string, number][] = [
+    [VIDEO_PATH, 36],
+    [SHORT_VIDEO_PATH, 10],
+    [LONG_VIDEO_PATH, 130],
+  ];
+  for (const [path, seconds] of clips) if (!existsSync(path)) await makeVideo(path, seconds);
+  makeSparse(HUGE_VIDEO_PATH, HUGE_VIDEO_BYTES);
 }
