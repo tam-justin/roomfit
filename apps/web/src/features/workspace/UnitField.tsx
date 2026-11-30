@@ -34,17 +34,22 @@ export function UnitField({
   const focused = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const skipCommit = useRef(false);
+  // True while the draft holds typing that hasn't been committed. A committed draft is never committed again: the
+  // value it measured may have changed meaning since (a door position flips to the other wall end past the middle).
+  const dirty = useRef(false);
 
-  // Follow outside changes (undo, unit switch) unless the user is typing.
+  // Follow outside changes (undo, unit switch, the result of a commit) unless the user is typing.
   useEffect(() => {
-    if (!focused.current) {
+    if (!focused.current || !dirty.current) {
       setDraft(formatted);
       setError(null);
     }
   }, [formatted]);
 
   const commit = () => {
-    if (draft.trim() === formatted) {
+    if (!dirty.current || draft.trim() === formatted) {
+      dirty.current = false;
+      setDraft(formatted);
       setError(null);
       return;
     }
@@ -58,6 +63,7 @@ export function UnitField({
       return;
     }
     setError(null);
+    dirty.current = false;
     onCommit(m);
     setDraft(formatLength(m, units));
   };
@@ -89,13 +95,17 @@ export function UnitField({
           }
           commit();
         }}
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => {
+          dirty.current = true;
+          setDraft(e.target.value);
+        }}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
             e.preventDefault();
             commit();
           } else if (e.key === "Escape") {
             e.preventDefault();
+            dirty.current = false;
             setDraft(formatted);
             setError(null);
             skipCommit.current = true;

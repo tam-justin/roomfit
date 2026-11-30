@@ -372,6 +372,28 @@ test.describe("E13: doors and windows", () => {
     expect(door.center[1]).toBeCloseTo(0.3 + 0.4, 3);
   });
 
+  test("a position typed past the wall's middle is measured from the other end afterwards, and leaving the field doesn't move it again", async ({ page, request }) => {
+    const { token, roomId } = await editorRoom(page, request, "e13far");
+    await selectOpening(page, /^Door, /);
+    const panel = doorDetails(page);
+    const position = panel.getByRole("region", { name: "Position" });
+    await expect(position).toContainText("From bottom end");
+    const from = position.getByRole("textbox");
+    await from.fill("240 cm");
+    await from.press("Enter");
+    // Now nearer the top end: the field says so and shows the gap from that end, while it still has focus.
+    await expect(position).toContainText("From top end");
+    await expect(from).not.toHaveValue(/^7′ 10/);
+    const shown = await from.inputValue();
+    // Leaving the field commits nothing more.
+    await panel.getByRole("heading").click();
+    await expect(from).toHaveValue(shown);
+    await save(page);
+    // The 80 cm door's near edge is 240 cm from the bottom (y = 0) end of its wall: centre at y = 2.8 m.
+    const door = ((await latest(request, token, roomId)).layout!.doors as { center: [number, number] }[])[0]!;
+    expect(door.center[1]).toBeCloseTo(2.8, 2);
+  });
+
   test("a door width wider than its wall or zero is refused with a message", async ({ page, request }) => {
     await editorRoom(page, request, "e13bad");
     await selectOpening(page, /^Door, /);
