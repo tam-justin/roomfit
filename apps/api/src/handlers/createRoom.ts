@@ -4,7 +4,7 @@ import { AppError, header, type ReservationRow, type RoomRow } from "@roomfit/ad
 import type { Deps } from "../deps.js";
 import { apiHandler, type Req } from "../http.js";
 import { videoExt, videoKey } from "../keys.js";
-import { scanQuota, scanQuotaError } from "./startScan.js";
+import { scanQuota, scanQuotaError } from "./quota.js";
 
 /**
  * POST /rooms — a new key with no scans left today (user cap or global cap) is refused with the scan route's 429

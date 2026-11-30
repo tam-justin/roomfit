@@ -64,9 +64,18 @@ export async function uploadRoom(input: UploadInput, onStage: (stage: UploadStag
   onStage("uploading");
   const etag = await uploadToStorage(created.upload.url, created.upload.fields, input.file, onProgress);
   onStage("starting");
-  await api.startScan(roomId, `${input.key}-scan`, etag);
+  try {
+    await api.startScan(roomId, `${input.key}-scan`, etag);
+  } catch (e) {
+    // The limit was reached between the reservation and the scan (another tab or device): this room can't be
+    // scanned today, so remove it instead of leaving a "Waiting for video" room behind. Best effort.
+    if (isQuotaError(e)) await api.deleteRoom(roomId).catch(() => {});
+    throw e;
+  }
   return roomId;
 }
+
+const isQuotaError = (e: unknown) => e instanceof ApiRequestError && (e.code === "scan_quota" || e.code === "global_scan_quota");
 
 export interface UploadProblem {
   title: string;
@@ -85,10 +94,11 @@ export function explainUploadError(e: unknown): UploadProblem {
   }
   const base = { freshKey: false, resetCheck: false, retryable: e.retryable };
   switch (e.code) {
+    // No room is kept for these (refused before the upload, or deleted after it), so a later try starts afresh.
     case "scan_quota":
-      return { ...base, title: "Today's scans are used up", message: e.message, retryable: false };
+      return { ...base, title: "Today's scans are used up", message: e.message, freshKey: true, resetCheck: true, retryable: false };
     case "global_scan_quota":
-      return { ...base, title: "Roomfit is at today's scan limit", message: e.message, retryable: false };
+      return { ...base, title: "Roomfit is at today's scan limit", message: e.message, freshKey: true, resetCheck: true, retryable: false };
     case "turnstile_required":
     case "turnstile_failed":
       return { ...base, title: "The “I'm human” check didn't pass", message: "Run the check again, then upload.", resetCheck: true, retryable: true };

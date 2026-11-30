@@ -173,7 +173,27 @@ describe("upload", () => {
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
     expect(api.called(`POST /rooms/${ROOM_ID}/scan`)).toHaveLength(0);
     // Not offered as a retry: it would be refused again until tomorrow.
-    expect(screen.getByRole("button", { name: "Upload and scan" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+  });
+
+  it("race: the reservation passes, the upload finishes, then the scan start hits the limit: message shown, room removed", async () => {
+    const { api, user } = setup({
+      "POST /rooms": { status: 201, body: reservation },
+      [`POST /rooms/${ROOM_ID}/scan`]: () => apiError(429, "scan_quota", "You've used today's 3 scans. Try again tomorrow (UTC)."),
+      [`DELETE /rooms/${ROOM_ID}`]: { status: 204 },
+    });
+    await user.type(screen.getByLabelText("Room name"), "Dorm");
+    await user.upload(screen.getByLabelText("Video"), video());
+    await user.click(await screen.findByRole("button", { name: "Upload and scan" }));
+    await waitFor(() => expect(FakeXhr.last).not.toBeNull());
+    FakeXhr.last!.finish();
+
+    expect(await screen.findByText("Today's scans are used up")).toBeInTheDocument();
+    expect(screen.getByText("You've used today's 3 scans. Try again tomorrow (UTC).")).toBeInTheDocument();
+    expect(screen.queryByText("Room page")).not.toBeInTheDocument();
+    // The room that can't be scanned today is deleted, so the rooms list has no "Waiting for video" leftover.
+    await waitFor(() => expect(api.called(`DELETE /rooms/${ROOM_ID}`)).toHaveLength(1));
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
   });
 
   it("the global daily cap is refused at the reservation the same way", async () => {

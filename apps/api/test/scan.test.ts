@@ -653,7 +653,15 @@ describe("quota before the upload (POST /rooms)", () => {
     expect(refused.body.error).toMatchObject({ code: "scan_quota", message: "You've used today's 4 scans. Try again tomorrow (UTC)." });
     await t2.close();
 
-    const used = (await sql(`SELECT count FROM global_scan_quota WHERE day = (now() AT TIME ZONE 'utc')::date`)).rows[0].count as number;
+    // At least one scan counted today whatever ran before, so a cap of `used` is reached (a cap of 0 would mean
+    // something else).
+    const used = (
+      await sql(
+        `INSERT INTO global_scan_quota (day, count) VALUES ((now() AT TIME ZONE 'utc')::date, 1)
+         ON CONFLICT (day) DO UPDATE SET count = GREATEST(global_scan_quota.count, 1) RETURNING count`,
+      )
+    ).rows[0].count as number;
+    expect(used).toBeGreaterThanOrEqual(1);
     const t3 = await makeTestApp({ env: { GLOBAL_DAILY_SCAN_CAP: String(used) } });
     const fresh = await t3.login("global3@test.local");
     const blocked = await reserve(t3, fresh);
