@@ -25,6 +25,9 @@ const deps = (script: Parameters<typeof createFakeAi>[0], extra: { now?: () => n
       onStep: (s: string) => void steps.push(s),
       onPath: (p: string) => void paths.push(p),
       onTitleFetch: (o: string) => void titleFetches.push(o),
+      // A frozen clock unless a test drives one: real milliseconds (e.g. in the title fetch before a page read)
+      // would otherwise come off the budget and make exact-budget assertions flaky on slow CI runners.
+      now: () => 0,
       ...extra,
     },
   };
@@ -103,8 +106,7 @@ describe("extractProduct", () => {
   });
 
   it("IKEA page read: URL context with the whole 60 s budget, cm converted, via page", async () => {
-    // A fixed clock: the (failed) title fetch runs first, and real milliseconds there would come off the budget.
-    const { ai, steps, deps: d } = deps([pageRead({ name: "MALM Desk", width: 140, depth: 65, height: 73, units: "cm", variant: "white" })], { now: () => 0 });
+    const { ai, steps, deps: d } = deps([pageRead({ name: "MALM Desk", width: 140, depth: 65, height: 73, units: "cm", variant: "white" })]);
     expect(await extractProduct(IKEA, d)).toEqual({ ok: true, name: "MALM Desk", size: [1.4, 0.65, 0.73], sourceUnits: "cm", variant: "white", via: "page" });
     expect(ai.calls).toHaveLength(1);
     expect(ai.calls[0]).toMatchObject({ urlContext: true, timeoutMs: BUDGET });
