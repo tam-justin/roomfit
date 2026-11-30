@@ -2,7 +2,8 @@ import { api, ApiRequestError } from "./api";
 
 /**
  * Upload flow from the app plan ("Rooms and upload"):
- *   1. POST /rooms { name, turnstileToken, contentType, sizeBytes } with an idempotency key → room + pre-signed POST form.
+ *   1. POST /rooms { name, turnstileToken, contentType, sizeBytes } with an idempotency key → room + pre-signed POST form
+ *      (or 429 scan_quota / global_scan_quota when no scans are left today, so nothing is uploaded).
  *   2. POST the video straight to storage with that form (real progress via XMLHttpRequest).
  *   3. POST /rooms/{id}/scan (its own key, derived from the upload key) → the scan starts; the room page polls.
  * The caller keeps `key` across retries, so a retry after a dropped connection reuses the same room.

@@ -890,6 +890,18 @@ export function createPgRepository(opts: PgRepositoryOptions): Repository {
       return rows[0] ? { name: rows[0].name, layout: rows[0].layout_json as Room } : null;
     },
 
+    async checkScanQuota({ userId, quota }) {
+      const { rows } = await pool.query(
+        `SELECT (SELECT count FROM scan_quota WHERE user_id = $1 AND day = ${UTC_DAY}) AS used,
+                (SELECT count FROM global_scan_quota WHERE day = ${UTC_DAY}) AS global_used`,
+        [userId],
+      );
+      // Same caps, in the same order, as reserveQuota at scan start.
+      if (Number(rows[0]?.used ?? 0) >= quota.user) return { kind: "quota_user" as const };
+      if (Number(rows[0]?.global_used ?? 0) >= quota.global) return { kind: "quota_global" as const };
+      return { kind: "ok" as const };
+    },
+
     async hitRateLimit({ userId, bucket, limit, windowSeconds }) {
       const { rows } = await pool.query(
         `INSERT INTO rate_counters (user_id, bucket, window_start, count)

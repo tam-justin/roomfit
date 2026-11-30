@@ -587,3 +587,78 @@ describe("quota", () => {
     await t3.close();
   });
 });
+
+describe("quota before the upload (POST /rooms)", () => {
+  const reserve = (app: TestApp, token: string, idempotencyKey = key()) =>
+    app.call("POST", "/rooms", { token, body: { name: "Late", idempotencyKey, turnstileToken: "ok", contentType: "video/quicktime" } });
+  const roomCount = async (app: TestApp, token: string) => (await app.call("GET", "/rooms", { token })).body.rooms.length as number;
+
+  it("3 scans used: POST /rooms is refused with the scan route's error; replays of earlier keys still return their reservation", async () => {
+    const u = await newUser();
+    const pendingKey = key();
+    const pending = await reserve(t, u, pendingKey);
+    expect(pending.status).toBe(201);
+    const scannedKey = key();
+    const first = await reserve(t, u, scannedKey);
+    await t.storage.put(first.body.upload.fields.key, "fake video bytes", "video/quicktime");
+    expect((await scanAndWait(t, u, first.body.room.id)).status).toBe(202);
+    for (let i = 0; i < 2; i++) expect((await scanAndWait(t, u, (await uploadedRoom(t, u)).roomId)).status).toBe(202);
+
+    // The same refusal the scan route gives at the limit.
+    const before = await roomCount(t, u);
+    const refused = await reserve(t, u);
+    expect(refused.status).toBe(429);
+    expect(refused.body.error).toEqual({ code: "scan_quota", message: "You've used today's 3 scans. Try again tomorrow (UTC).", retryable: false });
+    expect(await roomCount(t, u)).toBe(before); // no room, no reservation, no upload form
+
+    // An open reservation made before the limit replays with its upload form; a scanned one replays as consumed.
+    const replay = await reserve(t, u, pendingKey);
+    expect(replay.status).toBe(200);
+    expect(replay.body.room.id).toBe(pending.body.room.id);
+    expect(replay.body.upload).not.toBeNull();
+    const done = await reserve(t, u, scannedKey);
+    expect(done.status).toBe(200);
+    expect(done.body.reservation.state).toBe("consumed");
+
+    // Scan start stays authoritative: the pending room's upload is still refused there.
+    await t.storage.put(pending.body.upload.fields.key, "fake video bytes", "video/quicktime");
+    const late = await t.call("POST", `/rooms/${pending.body.room.id}/scan`, { token: u, body: { idempotencyKey: key() } });
+    expect(late.status).toBe(429);
+    expect(late.body.error).toEqual(refused.body.error);
+  });
+
+  it("a refunded scan gives the reservation back, counted the same way as at scan start", async () => {
+    const u = await newUser();
+    for (let i = 0; i < 2; i++) await scanAndWait(t, u, (await uploadedRoom(t, u)).roomId);
+    // The third scan fails with a terminal error that refunds its quota.
+    const { roomId } = await uploadedRoom(t, u);
+    t.worker.setPlan("*", { terminalError: { code: "invalid_video", message: "The video must be 30–120 seconds", retryable: false }, errorAtStep: "frames" });
+    await scanAndWait(t, u, roomId);
+    t.worker.setPlan("*", {});
+    expect((await room(t, u, roomId)).scan.attempt.error).toMatchObject({ code: "invalid_video" });
+    expect((await reserve(t, u)).status).toBe(201);
+    // A third paid scan uses the last one up.
+    expect((await scanAndWait(t, u, (await uploadedRoom(t, u)).roomId)).status).toBe(202);
+    expect((await reserve(t, u)).status).toBe(429);
+  });
+
+  it("admins get their allowance before the upload too, and the global cap refuses everyone", async () => {
+    const t2 = await makeTestApp({ env: { ADMIN_SCAN_ALLOWANCE: "4", ADMIN_EMAILS: "boss2@test.local" } });
+    const boss = await t2.login("boss2@test.local");
+    for (let i = 0; i < 3; i++) await scanAndWait(t2, boss, (await uploadedRoom(t2, boss)).roomId);
+    const fourth = await uploadedRoom(t2, boss); // over the user limit, within the admin allowance
+    expect((await scanAndWait(t2, boss, fourth.roomId)).status).toBe(202);
+    const refused = await reserve(t2, boss);
+    expect(refused.status).toBe(429);
+    expect(refused.body.error).toMatchObject({ code: "scan_quota", message: "You've used today's 4 scans. Try again tomorrow (UTC)." });
+    await t2.close();
+
+    const used = (await sql(`SELECT count FROM global_scan_quota WHERE day = (now() AT TIME ZONE 'utc')::date`)).rows[0].count as number;
+    const t3 = await makeTestApp({ env: { GLOBAL_DAILY_SCAN_CAP: String(used) } });
+    const fresh = await t3.login("global3@test.local");
+    const blocked = await reserve(t3, fresh);
+    expect(blocked.status).toBe(429);
+    expect(blocked.body.error).toEqual({ code: "global_scan_quota", message: "Roomfit has reached today's scan limit. Try again tomorrow (UTC).", retryable: false });
+    await t3.close();
+  });
+});

@@ -400,6 +400,11 @@ export interface Repository {
   getShared(a: { code: string }): Promise<{ name: string; layout: Room } | null>;
 
   // limits
+  /**
+   * Read-only look at today's (UTC) paid-scan counts, the same counters scan start reserves and failed scans refund:
+   * which cap is already reached, user first. Lets POST /rooms refuse before the upload; scan start stays authoritative.
+   */
+  checkScanQuota(a: { userId: string; quota: QuotaLimits }): Promise<{ kind: "ok" | "quota_user" | "quota_global" }>;
   hitRateLimit(a: { userId: string; bucket: "chat" | "product" | "fit"; limit: number; windowSeconds: number }): Promise<{ allowed: boolean; retryAfterSeconds: number }>;
 
   close(): Promise<void>;
@@ -450,5 +455,6 @@ export const REPOSITORY_OPS = [
   "expireProductLookups",
   "setShare",
   "getShared",
+  "checkScanQuota",
   "hitRateLimit",
 ] as const satisfies readonly (keyof Repository)[];

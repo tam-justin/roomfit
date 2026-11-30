@@ -4,9 +4,11 @@ import { AppError, header, type ReservationRow, type RoomRow } from "@roomfit/ad
 import type { Deps } from "../deps.js";
 import { apiHandler, type Req } from "../http.js";
 import { videoExt, videoKey } from "../keys.js";
+import { scanQuota, scanQuotaError } from "./startScan.js";
 
 /**
- * POST /rooms — Turnstile check (hostname + action), then atomically: idempotency key →
+ * POST /rooms — a new key with no scans left today (user cap or global cap) is refused with the scan route's 429
+ * before anything is uploaded; then the Turnstile check (hostname + action), then atomically: idempotency key →
  * an `uploading` room + upload reservation + a 30-minute pre-signed POST form (≤ 1.5 GB).
  * Same key + payload returns the same reservation. An expired form is refreshed only for a valid, unconsumed
  * reservation and only with a fresh Turnstile token.
@@ -92,6 +94,11 @@ export function makeCreateRoom(deps: Deps) {
       req.setRoom(existing.roomId);
       return replay(req, existing, detail?.room ?? null, hash, body.turnstileToken);
     }
+
+    // No scans left today: refuse before the browser uploads up to 1.5 GB. Replays above keep their reservation, and
+    // scan start still reserves the quota atomically (races, refunds).
+    const left = await repo.checkScanQuota({ userId: user.userId, quota: scanQuota(config, user.isAdmin) });
+    if (left.kind !== "ok") throw scanQuotaError(config, left.kind, user.isAdmin);
 
     await checkTurnstile(req, body.turnstileToken);
     await repo.upsertUser({ userId: user.userId, email: user.email, isAdmin: user.isAdmin });

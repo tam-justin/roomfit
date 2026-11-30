@@ -65,7 +65,7 @@ describe("database through the internal db Lambda", () => {
 
     const del = await t.call("DELETE", `/rooms/${roomId}`, { token });
     expect([200, 204]).toContain(del.status);
-    expect(calls).toEqual(expect.arrayContaining(["upsertUser", "createReservation", "consumeReservationAndStartAttempt", "saveScanResult", "saveLayoutVersion", "deleteRoom"]));
+    expect(calls).toEqual(expect.arrayContaining(["checkScanQuota", "upsertUser", "createReservation", "consumeReservationAndStartAttempt", "saveScanResult", "saveLayoutVersion", "deleteRoom"]));
   });
 
   it("imports a scan through the Lambda repository", async () => {

@@ -161,13 +161,29 @@ describe("upload", () => {
     expect(second!.body.idempotencyKey).toBe(first!.body.idempotencyKey);
   });
 
-  it("explains the scan quota in plain words", async () => {
-    const { user } = setup({ "POST /rooms": () => apiError(429, "scan_quota", "You've used today's 3 scans. Try again tomorrow (UTC).") });
+  it("a used-up scan quota is refused at the reservation: the message shows and no video bytes are sent", async () => {
+    const { api, user } = setup({ "POST /rooms": () => apiError(429, "scan_quota", "You've used today's 3 scans. Try again tomorrow (UTC).") });
     await user.type(screen.getByLabelText("Room name"), "Dorm");
     await user.upload(screen.getByLabelText("Video"), video());
     await user.click(await screen.findByRole("button", { name: "Upload and scan" }));
     expect(await screen.findByText("Today's scans are used up")).toBeInTheDocument();
     expect(screen.getByText("You've used today's 3 scans. Try again tomorrow (UTC).")).toBeInTheDocument();
+    expect(api.called("POST /rooms")).toHaveLength(1);
+    expect(FakeXhr.last).toBeNull(); // the S3 upload never started
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    expect(api.called(`POST /rooms/${ROOM_ID}/scan`)).toHaveLength(0);
+    // Not offered as a retry: it would be refused again until tomorrow.
+    expect(screen.getByRole("button", { name: "Upload and scan" })).toBeInTheDocument();
+  });
+
+  it("the global daily cap is refused at the reservation the same way", async () => {
+    const { user } = setup({ "POST /rooms": () => apiError(429, "global_scan_quota", "Roomfit has reached today's scan limit. Try again tomorrow (UTC).") });
+    await user.type(screen.getByLabelText("Room name"), "Dorm");
+    await user.upload(screen.getByLabelText("Video"), video());
+    await user.click(await screen.findByRole("button", { name: "Upload and scan" }));
+    expect(await screen.findByText("Roomfit is at today's scan limit")).toBeInTheDocument();
+    expect(screen.getByText("Roomfit has reached today's scan limit. Try again tomorrow (UTC).")).toBeInTheDocument();
+    expect(FakeXhr.last).toBeNull();
   });
 
   it("renders the Turnstile widget with the upload action", async () => {
