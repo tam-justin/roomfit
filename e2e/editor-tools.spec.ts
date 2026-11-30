@@ -404,8 +404,12 @@ test.describe("E11: correct the size", () => {
     return dialog;
   }
 
-  test("typing one wall's true length rescales every size and is saved; Reset restores the scan", async ({ page, request }) => {
+  test("typing one wall's true length rescales every size, unsaved until Save, undoable; Reset restores the scan", async ({ page, request }) => {
     const { token, roomId, detail } = await editorRoom(page, request, "e11");
+    // An unrelated unsaved move first: correcting the sizes must not save it on its own.
+    await itemShape(page, itemNamed(detail.layout!, "Desk").id).focus();
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("Escape");
     const dialog = await openDialog(page);
     await dialog.getByLabel("Wall").selectOption({ label: "Wall 1" });
     await expect(dialog).toContainText("The scan says 11′ 10″ for wall 1.");
@@ -413,17 +417,31 @@ test.describe("E11: correct the size", () => {
     await dialog.getByLabel("True length").fill("150");
     await dialog.getByRole("button", { name: "Correct sizes" }).click();
     await expect(dialog).toHaveCount(0);
-    await expect(page.getByText("Layout saved")).toBeVisible();
-    await expect(page.getByRole("note", { name: "Room sizes" })).toContainText("Sizes corrected using your measurement of wall 1.");
+    const note = page.getByRole("note", { name: "Room sizes" });
+    await expect(note).toContainText("Sizes corrected using your measurement of wall 1.");
+    await expect(page.getByText("Unsaved changes", { exact: true })).toBeVisible();
+    expect((await latest(request, token, roomId)).version).toBe(1);
+    // Undo takes the correction back (the move stays unsaved); Redo applies it again.
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect(note).toContainText("Sizes are measured from your video");
+    await expect(page.getByText("Unsaved changes", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Redo" }).click();
+    await expect(note).toContainText("Sizes corrected using your measurement of wall 1.");
+    await save(page);
 
     const f = (150 * IN) / 3.6;
     const corrected = (await latest(request, token, roomId)).layout!;
     const w0 = corrected.walls[0]!;
     expect(Math.hypot(w0.b[0] - w0.a[0], w0.b[1] - w0.a[1])).toBeCloseTo(150 * IN, 3);
     expect(itemNamed(corrected, "Desk").size[0]).toBeCloseTo(itemNamed(detail.layout!, "Desk").size[0] * f, 3);
+    expect((await latest(request, token, roomId)).version).toBe(2);
 
-    await page.getByRole("note", { name: "Room sizes" }).getByRole("button", { name: "Reset" }).click();
-    await expect(page.getByRole("note", { name: "Room sizes" })).toContainText("Sizes are measured from your video");
+    await note.getByRole("button", { name: "Reset" }).click();
+    await expect(note).toContainText("Sizes are measured from your video");
+    await expect(page.getByText("Unsaved changes", { exact: true })).toBeVisible();
+    expect((await latest(request, token, roomId)).version).toBe(2);
+    await saveButton(page).click();
+    // The first save's toast may still be showing: wait for the version itself.
     await expect.poll(async () => (await latest(request, token, roomId)).version).toBe(3);
     const reset = (await latest(request, token, roomId)).layout!;
     expect(reset.walls[0]).toMatchObject({ a: detail.layout!.walls[0]!.a, b: detail.layout!.walls[0]!.b });

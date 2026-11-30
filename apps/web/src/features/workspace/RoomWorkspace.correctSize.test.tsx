@@ -63,7 +63,7 @@ describe("correct the size", () => {
     expect(screen.queryByText("Unsaved changes")).toBeNull();
     expect(onSave).not.toHaveBeenCalled();
 
-    // 84 cm: 1.05×, no warning; applied and saved as a version.
+    // 84 cm: 1.05×, no warning; applied as an unsaved edit that Save stores.
     const field = within(dialog()).getByLabelText("True width");
     await user.clear(field);
     await user.type(field, "84");
@@ -72,6 +72,9 @@ describe("correct the size", () => {
     expect(note()).toHaveAttribute("data-scale-status", "user_corrected");
     expect(note()).toHaveTextContent(/^Sizes corrected using your measurement of the door's width\. Reset$/);
     expect(screen.queryByRole("button", { name: OPEN })).toBeNull();
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    expect(onSave).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
     const saved = lastSaved(onSave);
     expect(saved.scale_correction).toMatchObject({ reference: { type: "door", id: "d1", typed_value: 84, typed_unit: "cm", scanned_m: 0.8 } });
@@ -84,8 +87,50 @@ describe("correct the size", () => {
     await user.click(within(note()).getByRole("button", { name: "Reset" }));
     expect(note()).toHaveAttribute("data-scale-status", "from_video");
     expect(within(note()).getByRole("button", { name: OPEN })).toBeInTheDocument();
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    expect(onSave).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
     expect(lastSaved(onSave)).toEqual(bedroom);
+  });
+
+  it("is an unsaved edit that Undo reverts, saved together with other edits; Reset too", async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    renderWorkspace({ onSave });
+    // An unrelated unsaved edit first: correcting the sizes must not save it behind the user's back.
+    const name = () => screen.getByLabelText("Name");
+    await user.click(within(screen.getByRole("list", { name: "Furniture" })).getAllByRole("button")[0]!);
+    await user.clear(name());
+    await user.type(name(), "Renamed{Enter}");
+    await user.keyboard("{Escape}");
+    await user.click(within(note()).getByRole("button", { name: OPEN }));
+    await measureDoor(user, "84");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(note()).toHaveAttribute("data-scale-status", "user_corrected");
+    expect(onSave).not.toHaveBeenCalled();
+
+    // Undo takes back the correction only.
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    expect(note()).toHaveAttribute("data-scale-status", "from_video");
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Redo" }));
+    expect(note()).toHaveAttribute("data-scale-status", "user_corrected");
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(lastSaved(onSave).scale_correction).toBeTruthy();
+    expect(lastSaved(onSave).items.some((it) => it.name === "Renamed")).toBe(true);
+
+    // Reset is the same kind of edit: unsaved, and Undo brings the correction back.
+    await waitFor(() => expect(screen.getByText("Saved")).toBeInTheDocument());
+    await user.click(within(note()).getByRole("button", { name: "Reset" }));
+    expect(note()).toHaveAttribute("data-scale-status", "from_video");
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    expect(onSave).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    expect(note()).toHaveAttribute("data-scale-status", "user_corrected");
+    expect(screen.queryByText("Unsaved changes")).toBeNull();
   });
 
   it("Confirm applies a factor outside 0.85–1.15", async () => {

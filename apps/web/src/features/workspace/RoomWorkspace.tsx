@@ -441,15 +441,11 @@ function WorkspaceInner({
     setPickingWall(false);
     setSizeOpen(true);
   };
-  // Saved straight away, like accepting a "will it fit" spot, so the correction is a version (and version undo works).
+  // Ordinary unsaved, undoable edits (the correction is part of the layout): Save stores them with the rest.
   const applySize = (m: TypedMeasurement) => {
-    if (!edit(() => applyScaleCorrection(room, m), "correct the sizes")) return;
-    setSizeOpen(false);
-    if (onSave) setSaveSoon(true);
+    if (edit(() => applyScaleCorrection(room, m), "correct the sizes")) setSizeOpen(false);
   };
-  const resetSize = () => {
-    if (edit(() => resetScaleCorrection(room), "reset the size correction") && onSave) setSaveSoon(true);
-  };
+  const resetSize = () => void edit(() => resetScaleCorrection(room), "reset the size correction");
 
   const onMoveCorner = useCallback(
     (corner: CornerRef, to: Vec2, gesture?: string) => edit(() => moveCorner(room, corner, to), "move a corner", gesture),
