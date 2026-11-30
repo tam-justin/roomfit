@@ -1,3 +1,4 @@
+import { createRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -7,7 +8,7 @@ import { validateRoomPayload } from "@roomfit/schema";
 import { dist, setWallLength } from "@roomfit/geometry";
 import { PreferencesProvider } from "../../lib/preferences";
 import { SAMPLE_ROOMS } from "../../dev/sampleRooms";
-import { RoomWorkspace, type RoomWorkspaceProps } from "./RoomWorkspace";
+import { RoomWorkspace, type RoomWorkspaceProps, type WorkspaceHandle } from "./RoomWorkspace";
 
 // Bedroom: ceiling 2.5 m, wall w1 3.6 m, door d1 0.8 m wide.
 const bedroom = SAMPLE_ROOMS[0]!.room;
@@ -110,10 +111,11 @@ describe("correct the size", () => {
     expect(note()).toHaveAttribute("data-scale-status", "user_corrected");
     expect(onSave).not.toHaveBeenCalled();
 
-    // Undo takes back the correction only.
+    // Undo takes back the correction only: the rename made before it survives.
     await user.click(screen.getByRole("button", { name: "Undo" }));
     expect(note()).toHaveAttribute("data-scale-status", "from_video");
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    expect(document.querySelector('[data-testid="item"][aria-label^="Renamed,"]')).not.toBeNull();
     await user.click(screen.getByRole("button", { name: "Redo" }));
     expect(note()).toHaveAttribute("data-scale-status", "user_corrected");
 
@@ -131,6 +133,30 @@ describe("correct the size", () => {
     await user.click(screen.getByRole("button", { name: "Undo" }));
     expect(note()).toHaveAttribute("data-scale-status", "user_corrected");
     expect(screen.queryByText("Unsaved changes")).toBeNull();
+  });
+
+  it("a user-sized item keeps its size through correct → undo → redo; only its position scales", async () => {
+    const user = userEvent.setup();
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const handle = createRef<WorkspaceHandle>();
+    const room: Room = { ...bedroom, items: bedroom.items.map((it) => (it.id === "desk-1" ? { ...it, size_source: "user" as const } : it)) };
+    const desk = room.items.find((it) => it.id === "desk-1")!;
+    renderWorkspace({ room, onSave, handleRef: handle });
+    const current = () => handle.current!.room().items.find((it) => it.id === "desk-1")!;
+    await user.click(within(note()).getByRole("button", { name: OPEN }));
+    await measureDoor(user, "84");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const corrected = current();
+    expect(corrected.size).toEqual(desk.size);
+    expect(corrected.center).not.toEqual(desk.center);
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    expect(current()).toEqual(desk);
+    await user.click(screen.getByRole("button", { name: "Redo" }));
+    expect(current()).toEqual(corrected);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    const saved = lastSaved(onSave).items.find((it) => it.id === "desk-1")!;
+    expect(saved).toMatchObject({ size: desk.size, size_source: "user", center: corrected.center });
   });
 
   it("Confirm applies a factor outside 0.85–1.15", async () => {
