@@ -7,16 +7,20 @@ import { E2E_ADMIN, VIDEO_PATH } from "./env";
  * the widget and hands a token to the page through the widget's normal `callback` (the test server's fake
  * verifier accepts any token), so the app code runs unchanged.
  */
-const FAKE_TURNSTILE = `
+const fakeTurnstileScript = (token: string | null) => `
 (() => {
   const widgets = new Map();
   let n = 0;
-  const pass = (id) => setTimeout(() => { const w = widgets.get(id); if (w) w.callback("e2e-token-" + id + "-" + Date.now()); }, 50);
+  const TOKEN = ${JSON.stringify(token)};
+  const pass = (id) => setTimeout(() => {
+    const w = widgets.get(id);
+    if (w && TOKEN !== null) w.callback(TOKEN || "e2e-token-" + id + "-" + Date.now());
+  }, 50);
   window.turnstile = {
     render(el, opts) {
       const id = "e2e-" + ++n;
       widgets.set(id, opts);
-      el.textContent = "Human check passed";
+      el.textContent = TOKEN === null ? "Checking you're human…" : "Human check passed";
       pass(id);
       return id;
     },
@@ -25,9 +29,14 @@ const FAKE_TURNSTILE = `
   };
 })();`;
 
-export async function fakeTurnstile(context: BrowserContext) {
+/**
+ * `token`: what the widget hands back. Omitted, a fresh token the test server's fake verifier accepts; `"invalid"`,
+ * one it rejects; `null`, the check never finishes (no token at all).
+ */
+export async function fakeTurnstile(context: BrowserContext, opts: { token?: string | null } = {}) {
+  const token = opts.token === undefined ? "" : opts.token;
   await context.route("https://challenges.cloudflare.com/**", (route) =>
-    route.fulfill({ status: 200, contentType: "application/javascript", body: FAKE_TURNSTILE }),
+    route.fulfill({ status: 200, contentType: "application/javascript", body: fakeTurnstileScript(token) }),
   );
 }
 
@@ -144,7 +153,7 @@ export async function deleteAllRooms(request: APIRequestContext, email: string) 
 }
 
 /** Turns a failure drill on or off as the admin (the switch always expires). */
-export async function setFailure(request: APIRequestContext, sw: { name: "modal" | "gemini" | "database" | "lambda_error"; scope: string; on: boolean; ttlSeconds?: number }) {
+export async function setFailure(request: APIRequestContext, sw: { name: "modal" | "gemini" | "database" | "lambda_error"; scope: string; on: boolean; ttlSeconds?: number; target?: string }) {
   const token = await devLogin(request, E2E_ADMIN);
   await apiOk(request, token, "POST", "/admin/failures", { ttlSeconds: 300, ...sw });
 }

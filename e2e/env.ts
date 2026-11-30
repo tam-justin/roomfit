@@ -29,3 +29,5 @@ export const E2E_S3 = {
 };
 /** Where the test server writes a marker each time an attempt's save step is retried (testServer.ts). */
 export const saveRetrySignalKey = (attemptId: string) => `e2e-signals/scan-save-retry/${attemptId}.json`;
+/** The test server appends its JSON log lines here (E2E_API_LOG); globalSetup empties it at the start of a run. */
+export const API_LOG_PATH = fixture("api.log");

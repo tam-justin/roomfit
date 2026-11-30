@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, openRoom, scannedRoom, signIn, test } from "./helpers";
+import { apiGet, expect, openRoom, scannedRoom, setFailure, signIn, test, type Detail } from "./helpers";
 
 /**
  * F4: product sizes for "Will it fit?". The test server's fake AI makes every store page "block" reading (as
@@ -83,5 +83,160 @@ test.describe("F4: product link → web search → paste details → typed size"
     await sizeForm(page).getByLabel("Depth").fill("30 cm");
     await sizeForm(page).getByLabel("Height").fill("45 cm");
     await findSpots(page);
+  });
+});
+
+test.describe("F1, F2: typed sizes", () => {
+  let room: Awaited<ReturnType<typeof scannedRoom>>;
+  test.beforeAll(async ({ request }) => {
+    room = await scannedRoom(request, "f1", NAME);
+  });
+  test.beforeEach(async ({ page }) => {
+    await signIn(page, room.email);
+    await openRoom(page, room.roomId, NAME);
+    await page.getByRole("button", { name: "Will it fit?" }).click();
+  });
+  const panel = (page: Page) => page.getByRole("complementary", { name: "Will it fit" });
+  const form = (page: Page) => panel(page).getByRole("form", { name: "Size to fit" });
+  async function typeSize(page: Page, name: string, w: string, d: string, h: string) {
+    await form(page).getByLabel("Name").fill(name);
+    await form(page).getByLabel("Width").fill(w);
+    await form(page).getByLabel("Depth").fill(d);
+    await form(page).getByLabel("Height").fill(h);
+    await form(page).getByRole("button", { name: "Find spots" }).click();
+  }
+
+  test("F1: a size in feet-and-inches and centimetres gives ranked spots; Place here adds it as set by you and saves", async ({ page, request }) => {
+    await typeSize(page, "Bookshelf", `2' 7"`, "30 cm", "180 cm");
+    const results = panel(page).getByRole("region", { name: "Fit results" });
+    await expect(results.getByRole("heading", { name: /^\d+ spots? fits?, best first$/ })).toBeVisible();
+    await expect(results).toContainText(`Bookshelf, 2′ 7″ × 1′ 0″ × 5′ 11″`);
+    const spots = panel(page).getByTestId("fit-spot");
+    expect(await spots.count()).toBeGreaterThan(0);
+    await expect(page.getByTestId("candidate")).toHaveCount(await spots.count());
+    await spots.first().getByRole("button", { name: /^Place here: spot 1, / }).click();
+    await expect(page.getByText("Layout saved")).toBeVisible();
+    await expect(page.getByRole("complementary", { name: "Inspector" }).getByRole("heading", { name: "Bookshelf" })).toBeVisible();
+    await expect(page.getByRole("complementary", { name: "Inspector" }).getByText("Set by you")).toBeVisible();
+    const after = await apiGet<Detail>(request, room.token, `/rooms/${room.roomId}`);
+    const shelf = after.layout!.items.find((i) => i.name === "Bookshelf")!;
+    expect(shelf.size[0]).toBeCloseTo(31 * 0.0254, 4);
+    expect(shelf.size.slice(1)).toEqual([0.3, 1.8]);
+    expect((shelf as { size_source?: string }).size_source).toBe("user");
+  });
+
+  test("F2: something bigger than the room gets a clear 'doesn't fit' with the reason", async ({ page }) => {
+    await typeSize(page, "Sectional", "5 m", "4 m", "90 cm");
+    const results = panel(page).getByRole("status", { name: "Fit results" });
+    await expect(results).toContainText("Sectional (16′ 5″ × 13′ 1″ × 2′ 11″) doesn’t fit");
+    await expect(results.getByRole("list", { name: "Why it doesn't fit" })).toContainText("No spot inside the walls is big enough");
+    await expect(results.getByRole("button", { name: "Try it in an empty room" })).toHaveCount(0);
+    await expect(page.getByTestId("candidate")).toHaveCount(0);
+  });
+
+  test("F2: when only the furniture is in the way, it says so and can try the empty room", async ({ page }) => {
+    await typeSize(page, "Table", "100 cm", "50 cm", "75 cm");
+    const results = panel(page).getByRole("status", { name: "Fit results" });
+    await expect(results).toContainText("doesn’t fit");
+    await results.getByRole("button", { name: "Try it in an empty room" }).click();
+    await expect(panel(page).getByText("Ignoring the furniture already in the room.")).toBeVisible();
+    await expect(panel(page).getByTestId("fit-spot").first()).toBeVisible();
+    await panel(page).getByRole("button", { name: "Use the real room" }).click();
+    await expect(results).toContainText("doesn’t fit");
+  });
+
+  test("F1: empty, non-numeric, zero, negative and too-large sizes are refused per field", async ({ page }) => {
+    const err = (label: string) => form(page).getByLabel(label).locator("xpath=following-sibling::p[@role='alert']");
+    await form(page).getByRole("button", { name: "Find spots" }).click();
+    for (const f of ["Width", "Depth", "Height"]) await expect(err(f)).toHaveText("Required");
+    for (const bad of ["abc", "0", "-5"]) {
+      await typeSize(page, "x", bad, bad, bad);
+      await expect(err("Width"), `"${bad}"`).toHaveText("Type a length, e.g. 6′ 2″ or 74 in");
+    }
+    await typeSize(page, "x", "50 ft", "1 cm", "5 m");
+    await expect(err("Width")).toHaveText("Between 2″ and 32′ 10″");
+    await expect(err("Depth")).toHaveText("Between 2″ and 32′ 10″");
+    await expect(err("Height")).toHaveText("Between 2″ and 13′ 1″");
+    await expect(panel(page).getByRole("region", { name: "Fit results" })).toHaveCount(0);
+  });
+});
+
+test.describe("F6–F8: product links that can't be read", () => {
+  let room: Awaited<ReturnType<typeof scannedRoom>>;
+  test.beforeAll(async ({ request }) => {
+    room = await scannedRoom(request, "f6", NAME);
+  });
+  test.beforeEach(async ({ page }) => {
+    await signIn(page, room.email);
+    await openRoom(page, room.roomId, NAME);
+    await page.getByRole("button", { name: "Will it fit?" }).click();
+  });
+  const panel = (page: Page) => page.getByRole("complementary", { name: "Will it fit" });
+
+  for (const [url, reason] of [
+    ["https://www.wayfair.com/furniture/pdp/e2e-desk-123.html", "This store isn't supported yet — type the size instead."],
+    ["http://www.ikea.com/us/en/p/e2e-found-bookcase-10000001/", "This store isn't supported yet — type the size instead."],
+    ["https://amzn.to/3abcdef", "Short links can't be read. Open it, then copy the full product link from the address bar."],
+  ] as const) {
+    test(`F6: ${url} is refused at once with a friendly reason`, async ({ page }) => {
+      const lookups: string[] = [];
+      page.on("request", (r) => {
+        if (r.method() === "GET" && /\/product\/[^/]+$/.test(r.url())) lookups.push(r.url());
+      });
+      await panel(page).getByLabel("Paste a product link").fill(url);
+      const posted = page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/product"));
+      await panel(page).getByRole("button", { name: "Read size" }).click();
+      const body = (await (await posted).json()) as { state: string; result: { ok: boolean; reason: string } };
+      expect(body).toMatchObject({ state: "failed", result: { ok: false, reason } });
+      await expect(panel(page).getByRole("status").filter({ hasText: reason })).toBeVisible();
+      expect(lookups).toEqual([]);
+    });
+  }
+
+  test("F6: text that isn't a link is stopped by the form, with nothing sent", async ({ page }) => {
+    const posts: string[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "POST" && r.url().endsWith("/product")) posts.push(r.url());
+    });
+    const field = panel(page).getByLabel("Paste a product link");
+    await field.fill("a nice oak desk");
+    await panel(page).getByRole("button", { name: "Read size" }).click();
+    expect(await field.evaluate((el: HTMLInputElement) => el.validity.valid)).toBe(false);
+    expect(posts).toEqual([]);
+  });
+
+  test("F7: a lookup that runs past its 60 s budget ends on the paste-or-type path", async ({ page }) => {
+    test.setTimeout(120_000);
+    await panel(page).getByLabel("Paste a product link").fill("https://www.ikea.com/us/en/p/e2e-slow-desk-40000004/");
+    await panel(page).getByRole("button", { name: "Read size" }).click();
+    await expect(panel(page).getByRole("status", { name: "Reading the product" })).toHaveText("Reading the product page…");
+    await expect(panel(page).getByText("We couldn't read that page right now. Paste the product details or type the size.")).toBeVisible({ timeout: 75_000 });
+    await expect(panel(page).getByLabel("Paste the product details")).toBeVisible();
+    await expect(panel(page).getByRole("status", { name: "Reading the product" })).toHaveCount(0);
+  });
+
+  test("F7: Stop ends a running lookup and the link can be read again", async ({ page }) => {
+    await panel(page).getByLabel("Paste a product link").fill("https://www.ikea.com/us/en/p/e2e-slow-chair-40000005/");
+    await panel(page).getByRole("button", { name: "Read size" }).click();
+    await expect(panel(page).getByRole("status", { name: "Reading the product" })).toBeVisible();
+    await panel(page).getByRole("button", { name: "Stop" }).click();
+    await expect(panel(page).getByRole("status", { name: "Reading the product" })).toHaveCount(0);
+    await expect(panel(page).getByRole("button", { name: "Read size" })).toBeEnabled();
+  });
+
+  test("F8: with the Gemini drill on, a product link falls back to a typed size within seconds", async ({ page, request }) => {
+    const me = await apiGet<{ id: string }>(request, room.token, "/me");
+    const scope = `user:${me.id}`;
+    await setFailure(request, { name: "gemini", scope, on: true });
+    try {
+      const started = Date.now();
+      await panel(page).getByLabel("Paste a product link").fill(FOUND);
+      await panel(page).getByRole("button", { name: "Read size" }).click();
+      await expect(panel(page).getByText("We couldn't read that page right now and a web search didn't find the size. Paste the product details or type the size.")).toBeVisible();
+      expect(Date.now() - started).toBeLessThan(10_000);
+      await expect(panel(page).getByRole("status", { name: "Product size" })).toHaveCount(0);
+    } finally {
+      await setFailure(request, { name: "gemini", scope, on: false });
+    }
   });
 });
