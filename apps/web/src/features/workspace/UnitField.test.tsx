@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { UnitField } from "./UnitField";
 
 function setup(value: number) {
@@ -51,5 +51,19 @@ describe("UnitField", () => {
     expect(input.value).toBe("120 cm");
     fireEvent.blur(input);
     expect(onCommit).toHaveBeenLastCalledWith(1.2);
+  });
+
+  it("unmounted while typing, a usable length is committed through its own onCommit; unusable typing is dropped", () => {
+    const { onCommit, input } = setup(1);
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "150 cm" } });
+    cleanup();
+    expect(onCommit).toHaveBeenCalledWith(1.5);
+
+    const second = setup(1);
+    fireEvent.focus(second.input);
+    fireEvent.change(second.input, { target: { value: "abc" } });
+    cleanup();
+    expect(second.onCommit).not.toHaveBeenCalled();
   });
 });

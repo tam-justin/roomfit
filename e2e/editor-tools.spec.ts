@@ -320,7 +320,7 @@ test.describe("E18: picking something else on the plan while a field has unfinis
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
   }
 
-  test("a size typed for one item is never written to the item clicked next", async ({ page, request }) => {
+  test("a size typed for one item goes to that item, never to the item clicked next", async ({ page, request }) => {
     const { detail } = await editorRoom(page, request, "e18item");
     const desk = itemNamed(detail.layout!, "Desk");
     const bed = itemNamed(detail.layout!, "Bed");
@@ -333,13 +333,13 @@ test.describe("E18: picking something else on the plan while a field has unfinis
     await clickMiddle(page, `[data-testid="item"][data-item-id="${bed.id}"]`);
     await expect(inspector(page).getByRole("heading", { name: "Bed" })).toBeVisible();
     await expect(inspector(page).getByLabel("Width")).toHaveValue(bedWidthBefore);
-    // The typing went to the desk it was meant for (committed as it lost focus) or was dropped, never elsewhere.
+    // The typing went to the desk it was typed for.
     await itemShape(page, desk.id).focus();
     await expect(inspector(page).getByRole("heading", { name: "Desk" })).toBeVisible();
-    await expect(inspector(page).getByLabel("Width")).toHaveValue(/^(3′ 11″|4′ 11″)$/);
+    await expect(inspector(page).getByLabel("Width")).toHaveValue("4′ 11″");
   });
 
-  test("a wall length typed for one wall is never written to the wall clicked next", async ({ page, request }) => {
+  test("a wall length typed for one wall goes to that wall, never to the wall clicked next", async ({ page, request }) => {
     await editorRoom(page, request, "e18wall");
     await page.getByRole("button", { name: "Fix walls" }).click();
     const details = page.getByRole("complementary", { name: "Wall details" });
@@ -352,8 +352,10 @@ test.describe("E18: picking something else on the plan while a field has unfinis
     await clickMiddle(page, '[data-testid="wall"][data-wall-id="w2"] line[role="button"]');
     await expect(details.getByRole("region", { name: "Wall 3" })).toBeVisible();
     await expect(wallButton(3)).toHaveText(wall3Before);
-    await expect(wallButton(1)).toHaveText(wall1Before);
-    await expect(saveButton(page)).toBeDisabled();
+    // The 500 cm went to wall 1, the wall it was typed for.
+    await expect(wallButton(1)).not.toHaveText(wall1Before);
+    await expect(wallButton(1)).toContainText("16′ 5″");
+    await expect(page.getByText("Unsaved changes", { exact: true })).toBeVisible();
   });
 });
 

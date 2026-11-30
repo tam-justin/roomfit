@@ -48,6 +48,21 @@ export function UnitField({
     }
   }, [formatted]);
 
+  // Unmounted while the user is typing (e.g. picking another wall on the plan, which is selected on pointer-down
+  // before this field's blur, and the details are keyed by wall): the typing is committed to what it was typed for.
+  // This instance's onCommit is that one's; a draft that isn't a usable length is dropped.
+  const pending = useRef({ draft, units, min, max, onCommit });
+  pending.current = { draft, units, min, max, onCommit };
+  useEffect(
+    () => () => {
+      if (!focused.current || !dirty.current) return;
+      const p = pending.current;
+      const m = parseLength(p.draft, p.units);
+      if (m !== null && m >= p.min && m <= p.max) p.onCommit(m);
+    },
+    [],
+  );
+
   const commit = () => {
     if (!dirty.current || draft.trim() === formatted) {
       dirty.current = false;
