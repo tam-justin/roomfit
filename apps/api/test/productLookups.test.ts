@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { createManualTasks } from "@roomfit/adapters/testing";
+import { createFakeAi, createManualTasks } from "@roomfit/adapters/testing";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { runChat } from "../src/chat/engine.js";
 import type { ProductResult } from "../src/product/extract.js";
@@ -210,6 +210,48 @@ describe("product lookups", () => {
       expect(r.status).toBe(202);
       const out = await t2.call("GET", `/rooms/${id}/product/${r.body.lookupId}`, { token: tok });
       expect(out.body).toMatchObject({ state: "failed", result: { ok: false, code: "needs_typed_size" } });
+    } finally {
+      await t2.close();
+    }
+  });
+
+  it("the job hands the runtime's fetchPage to the extractor and logs which path answered (never the page)", async () => {
+    const fetched: string[] = [];
+    const t2 = await makeTestApp({
+      ai: createFakeAi([]),
+      overrides: {
+        fetchPage: async (url) => {
+          fetched.push(url);
+          return url.includes("billy")
+            ? { finalUrl: url, status: 200, html: `<title>BILLY white bookcase, 31 1/2x11x79 1/2&quot;  - IKEA</title><p>secret page text</p>` }
+            : { finalUrl: "https://www.ikea.com/us/en/cat/products-products/", status: 200, html: "<title>Products - IKEA</title>" };
+        },
+      },
+    });
+    try {
+      const tok = await t2.login("title@test.local");
+      const id = (await importScan(t2.app.deps, { run: FIXTURE, email: "title@test.local" })).roomId;
+      const lookup = async (url: string) => {
+        const r = await t2.call("POST", `/rooms/${id}/product`, { token: tok, body: { url } });
+        expect(r.status).toBe(202);
+        await t2.app.deps.tasks.wait(r.body.lookupId);
+        return (await t2.call("GET", `/rooms/${id}/product/${r.body.lookupId}`, { token: tok })).body;
+      };
+      expect(await lookup("https://www.ikea.com/us/en/p/billy-bookcase-white-20522046/")).toMatchObject({
+        state: "done",
+        result: { ok: true, via: "page", name: "BILLY white bookcase", size: [0.8, 0.279, 2.019], sourceUnits: "in" },
+      });
+      expect(await lookup("https://www.ikea.com/us/en/p/malm-6-drawer-dresser-white-50403608/")).toMatchObject({
+        state: "failed",
+        result: { ok: false, reason: "That link opens a list of products, not one product. Open the product you want and copy its link.", canPaste: true },
+      });
+      expect(fetched).toHaveLength(2);
+      const finished = t2.log.lines.filter((l) => l.msg === "product lookup finished");
+      expect(finished.map((l) => [l.ok, l.via, l.path])).toEqual([
+        [true, "page", "title"],
+        [false, null, "category"],
+      ]);
+      expect(JSON.stringify(t2.log.lines)).not.toContain("secret page text");
     } finally {
       await t2.close();
     }

@@ -34,6 +34,7 @@ are in `apps/api/src/routes.ts` (`ROUTES`, `HANDLER_PLACEMENT`).
 | `failures` | `config/failures.json` in the local bucket, 10 s cache | Same file in `roomfit-data` (inside-VPC Lambdas reach it via the S3 gateway endpoint). |
 | `alerts` | `createLogAlerts`: one `ALERT` JSON line on stderr | Same `createLogAlerts`: the `ALERT` line lands in CloudWatch Logs, where a metric filter feeds a CloudWatch alarm. No SNS topic or email (dropped Nov 29). |
 | `log` | JSON lines on stdout/stderr | Same lines into CloudWatch Logs (the Logs Insights queries read `route`, `durationMs`, `roomId`, `outcome`). |
+| `fetchPage` | `createPageFetcher` (`page.ts`): plain HTTPS GET of a `PRODUCT_HOST_ALLOWLIST` page with a browser User-Agent, redirects only to the same host, body cut at 3 MB, one timeout. Built only when Vertex is configured (else `noPageFetch`, so `offline:check` and other runs with no providers never reach the internet); tests and the e2e test server pass a stub | Same code in the outside-VPC `jobWorker` Lambda (it has internet); no `serverless.yml` change |
 | `ai` | Vertex with gcloud ADC | Vertex with the service-account key from Secrets Manager (`serviceAccountJson`). |
 
 ## scanWorker/modal-local is a local-only workaround
@@ -116,8 +117,13 @@ it never follows redirects and drops the signed links from its `status.json` whe
   - The `sweepReservations` schedule also fails lookups still `running` 3 min after creation (budget plus queue wait) and
     deletes lookups older than a day (`expires_at`); a poll of a stalled lookup fails it too.
   - Per store: hosts in `SEARCH_FIRST_HOSTS` (`www.amazon.com`, whose pages always fail retrieval in 3–5 s) skip
-    the page read and search the web for the ASIN with the whole budget; other stores (IKEA) read the page with the
-    whole budget and search only if retrieval failed and at least 15 s remain.
+    the page read and search the web for the ASIN with the whole budget. IKEA (`TITLE_FIRST_HOSTS`) first fetches the
+    page itself (`fetchPage`, at most 8 s of the budget) and reads the size from its `<title>` with code
+    (`BILLY white bookcase, 31 1/2x11x79 1/2"  - IKEA`); a link that lands on a non-`/p/` page (IKEA redirects stale,
+    wrong and series links to category pages) gets "That link opens a list of products, not one product…". A failed,
+    blocked or timed-out fetch, or a title without a usable size, goes on to the Gemini page read with what's left,
+    then the search only if retrieval failed and at least 15 s remain. The "product lookup finished" log line has
+    `path`: `title`, `category`, `page` or `search`.
 - Product stores: `PRODUCT_HOST_ALLOWLIST` defaults to `www.ikea.com,www.amazon.com` (`amazon.com` and
   `smile.amazon.com` links are normalised to `www.amazon.com`). Amazon blocks URL Context, so its sizes come from a
   web search for the ASIN (shown to the user as "found by web search") or from pasted product details.

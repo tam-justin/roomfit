@@ -6,6 +6,7 @@ import { createLambdaRepository, createPgRepository, type Repository } from "./d
 import { createStorageFailureSwitches, type FailureSwitches } from "./failures.js";
 import { createLogger, type Logger } from "./log.js";
 import { createModalAwsWorker, createModalLocalWorker, type ScanWorker } from "./scanWorker/index.js";
+import { createPageFetcher, noPageFetch, type PageFetcher } from "./page.js";
 import { createS3Storage, type Storage } from "./storage.js";
 import { createCloudflareTurnstile, type TurnstileVerifier } from "./turnstile.js";
 import { createLocalTasks, createQueueTasks, type TaskHandlers, type Tasks } from "./tasks/index.js";
@@ -29,6 +30,11 @@ export interface Runtime {
   devAuth: DevAuth | null;
   turnstile: TurnstileVerifier;
   scanWorker: ScanWorker;
+  /**
+   * Plain HTTPS GET of an allowlisted shop page (product lookups read IKEA's title with code first). Only when an
+   * AI provider is configured, so a run with no providers (tests, `offline:check`) never reaches the internet.
+   */
+  fetchPage: PageFetcher;
   /** AI client whose `gemini` failure switch is scoped to this user. */
   ai(scope: { userId: string }): AiClient;
   /** True when at least one AI provider has credentials configured. */
@@ -83,6 +89,7 @@ export function createRuntime(config: Config, overrides: RuntimeOverrides = {}):
       (aws
         ? createModalAwsWorker({ url: config.modal.url, key: config.modal.key, storage, failures, inVpc })
         : createModalLocalWorker({ ...config.modal, storage, failures })),
+    fetchPage: overrides.fetchPage ?? (config.ai.vertexProject ? createPageFetcher({ allowedHosts: config.productHostAllowlist }) : noPageFetch),
     ai,
     aiConfigured: Boolean(config.ai.vertexProject),
     createWorkflow: (steps, timing) =>

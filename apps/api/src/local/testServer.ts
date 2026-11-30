@@ -53,6 +53,7 @@ const s = await startServer({
     turnstile: createFakeTurnstile(),
     scanWorker: createStubScanWorker({ storage, failures, result: () => loadFixture("rect-bedroom"), pollsToDone: 3 }),
     ai: () => fakeAi(),
+    fetchPage: async () => null,
   },
   timing: { msPerSecond: 25 },
   sweepEveryMs: 5000,

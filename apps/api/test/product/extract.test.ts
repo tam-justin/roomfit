@@ -1,14 +1,30 @@
 import { AiUnavailableError, createFakeAi, type AiReply } from "@roomfit/adapters/ai";
 import { describe, expect, it } from "vitest";
-import { extractProduct, extractProductText, findProductLink, productIdentifier, readPastedByCode } from "../../src/product/extract.js";
+import type { PageFetcher } from "@roomfit/adapters";
+import { noPageFetch } from "@roomfit/adapters/testing";
+import { decodeEntities, extractProduct, extractProductText, findProductLink, NOT_ONE_PRODUCT_REASON, productIdentifier, readPastedByCode, readTitleSize, TITLE_FETCH_MS } from "../../src/product/extract.js";
 
 const IKEA = "https://www.ikea.com/us/en/p/malm-desk-white-80214159/";
 const AMAZON = "https://www.amazon.com/dp/B004G7PK9O";
 const BUDGET = 60_000;
-const deps = (script: Parameters<typeof createFakeAi>[0], extra: { now?: () => number } = {}) => {
+const deps = (script: Parameters<typeof createFakeAi>[0], extra: { now?: () => number; fetchPage?: PageFetcher } = {}) => {
   const ai = createFakeAi(script);
   const steps: string[] = [];
-  return { ai, steps, deps: { ai, allowlist: ["www.ikea.com", "www.amazon.com"], timeoutMs: BUDGET, onStep: (s: string) => void steps.push(s), ...extra } };
+  const paths: string[] = [];
+  return {
+    ai,
+    steps,
+    paths,
+    deps: {
+      ai,
+      fetchPage: noPageFetch,
+      allowlist: ["www.ikea.com", "www.amazon.com"],
+      timeoutMs: BUDGET,
+      onStep: (s: string) => void steps.push(s),
+      onPath: (p: string) => void paths.push(p),
+      ...extra,
+    },
+  };
 };
 
 // Replies shaped like the live Vertex ones (Nov 26, 2026).
@@ -272,6 +288,121 @@ describe("extractProduct", () => {
     );
     await extractProduct(IKEA, ikea.deps);
     expect(ikea.ai.calls.map((c) => c.timeoutMs)).toEqual([BUDGET, 20_000]);
+  });
+});
+
+// Small hand-written page snippets shaped like IKEA's (Nov 30, 2026), not saved pages.
+const BILLY = "https://www.ikea.com/us/en/p/billy-bookcase-white-20522046/";
+const html = (title: string, og?: string) =>
+  `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title>${og ? `<meta property="og:title" content="${og}">` : ""}</head><body>…</body></html>`;
+const page = (body: string, finalUrl = BILLY, status = 200): PageFetcher => async () => ({ finalUrl, status, html: body });
+
+describe("readTitleSize", () => {
+  it("reads IKEA's inch title (entities decoded, fractions, two spaces before - IKEA)", () => {
+    expect(readTitleSize(html("BILLY white bookcase, 31 1/2x11x79 1/2&quot;  - IKEA", "BILLY bookcase, white, 311/2x11x791/2&quot;"))).toEqual({
+      name: "BILLY white bookcase",
+      size: [0.8, 0.279, 2.019],
+      sourceUnits: "in",
+    });
+  });
+
+  it("reads a metric title", () => {
+    expect(readTitleSize(html("BILLY Bookcase, white, 80x28x202 cm - IKEA"))).toEqual({ name: "BILLY Bookcase, white", size: [0.8, 0.28, 2.02], sourceUnits: "cm" });
+  });
+
+  it("decodes named and numeric entities", () => {
+    expect(decodeEntities("A &amp; B &#34;x&#x22; &lt;&gt; &apos;&nbsp;&bogus;")).toBe("A & B \"x\" <> ' &bogus;");
+    expect(readTitleSize(html("HEMNES Bed &amp; frame, 63&#x22;x83&#34;x26&#8243; - IKEA"))).toEqual({ name: "HEMNES Bed & frame", size: [1.6, 2.108, 0.66], sourceUnits: "in" });
+  });
+
+  it("uses og:title only when there's no <title>", () => {
+    expect(readTitleSize(`<head><meta property="og:title" content="LACK Table, 22x22x18 &quot;"></head>`)).toMatchObject({ name: "LACK Table", sourceUnits: "in" });
+  });
+
+  it("null for an implausible size, a title without three sides, or no title", () => {
+    expect(readTitleSize(html("Huge thing, 900x28x202 cm - IKEA"))).toBeNull();
+    expect(readTitleSize(html("Tiny thing, 1x2x3 mm - IKEA"))).toBeNull();
+    expect(readTitleSize(html("LACK Side table, white, 21 5/8x21 5/8&quot;  - IKEA"))).toBeNull();
+    expect(readTitleSize(html("KIVIK Sofa, Tibbleby beige/gray - IKEA"))).toBeNull();
+    expect(readTitleSize("<html><body>no head</body></html>")).toBeNull();
+  });
+});
+
+describe("extractProduct: IKEA title first", () => {
+  it("a title with a size answers by code: no AI call, via page, path title, fetch capped at 8 s", async () => {
+    const calls: { url: string; timeoutMs: number }[] = [];
+    const fetchPage: PageFetcher = async (url, o) => (calls.push({ url, ...o }), { finalUrl: url, status: 200, html: html("BILLY white bookcase, 31 1/2x11x79 1/2&quot;  - IKEA") });
+    const { ai, paths, deps: d } = deps([], { fetchPage });
+    expect(await extractProduct(BILLY, d)).toEqual({ ok: true, via: "page", name: "BILLY white bookcase", size: [0.8, 0.279, 2.019], sourceUnits: "in", variant: null });
+    expect(calls).toEqual([{ url: BILLY, timeoutMs: TITLE_FETCH_MS }]);
+    expect(ai.calls).toHaveLength(0);
+    expect(paths).toEqual(["title"]);
+  });
+
+  it("a link that lands on a category or series page asks for the product's own link, without the AI", async () => {
+    for (const final of ["https://www.ikea.com/us/en/cat/billy-bookcases-58288/", "https://www.ikea.com/us/en/cat/products-products/", "https://www.ikea.com/us/en/"]) {
+      const { ai, paths, deps: d } = deps([], { fetchPage: page(html("BILLY Bookcases &amp; Bookshelves - IKEA"), final) });
+      expect(await extractProduct("https://www.ikea.com/us/en/p/billy-bookcase-white-00263850/", d)).toEqual({
+        ok: false,
+        code: "needs_typed_size",
+        reason: NOT_ONE_PRODUCT_REASON,
+        canPaste: true,
+      });
+      expect(NOT_ONE_PRODUCT_REASON).toBe("That link opens a list of products, not one product. Open the product you want and copy its link.");
+      expect(ai.calls).toHaveLength(0);
+      expect(paths).toEqual(["category"]);
+    }
+  });
+
+  it("no size in the title, an implausible size, a failed or non-200 fetch → the Gemini page read as today", async () => {
+    const MALM = { name: "MALM Desk", width: 140, depth: 65, height: 73, units: "cm", variant: "white" };
+    for (const fetchPage of [
+      page(html("MALM Desk, white, 55 1/8x25 5/8&quot; - IKEA")),
+      page(html("MALM Desk, white, 5500x65x73 cm - IKEA")),
+      page("<html></html>"),
+      page(html("BILLY white bookcase, 31 1/2x11x79 1/2&quot;  - IKEA"), BILLY, 403),
+      noPageFetch,
+      (async () => {
+        throw new Error("boom");
+      }) as PageFetcher,
+    ]) {
+      const { ai, paths, deps: d } = deps([pageRead(MALM)], { fetchPage });
+      expect(await extractProduct(IKEA, d)).toEqual({ ok: true, name: "MALM Desk", size: [1.4, 0.65, 0.73], sourceUnits: "cm", variant: "white", via: "page" });
+      expect(ai.calls).toHaveLength(1);
+      expect(ai.calls[0]).toMatchObject({ urlContext: true });
+      expect(paths).toEqual(["page"]);
+    }
+  });
+
+  it("the fetch counts against the budget: the page read and the search get what's left", async () => {
+    let t = 0;
+    const slow: PageFetcher = async (_u, o) => {
+      t += o.timeoutMs; // timed out
+      return null;
+    };
+    const { ai, paths, steps, deps: d } = deps(
+      [
+        (req) => {
+          t += 30_000;
+          expect(req.timeoutMs).toBe(BUDGET - TITLE_FETCH_MS);
+          return { ...blocked, text: "The page could not be retrieved." };
+        },
+        searchFound({ name: "MALM Desk", width: 140, depth: 65, height: 73, units: "cm" }, ["IKEA malm desk dimensions"]),
+      ],
+      { now: () => t, fetchPage: slow },
+    );
+    expect(await extractProduct(IKEA, d)).toMatchObject({ ok: true, via: "search" });
+    expect(ai.calls.map((c) => c.timeoutMs)).toEqual([BUDGET - TITLE_FETCH_MS, BUDGET - TITLE_FETCH_MS - 30_000]);
+    expect(paths).toEqual(["page", "search"]);
+    expect(steps).toEqual(["search"]);
+  });
+
+  it("only IKEA links are fetched (Amazon stays search-first)", async () => {
+    let fetched = 0;
+    const { deps: d, paths } = deps([searchFound(SAUDER)], { fetchPage: async () => (fetched++, null) });
+    await extractProduct(AMAZON, d);
+    expect(fetched).toBe(0);
+    expect(paths).toEqual(["search"]);
   });
 });
 

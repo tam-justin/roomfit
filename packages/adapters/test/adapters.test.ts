@@ -14,6 +14,7 @@ import {
   identityFromClaims,
   loadConfig,
   loadConfigAsync,
+  noPageFetch,
   type AsyncConfigSource,
   parseGroups,
   redact,
@@ -116,6 +117,13 @@ describe("auth", () => {
     const local = createRuntime(loadConfig({ DEV_AUTH_SECRET: SECRET }), { storage: memoryStorage(), repo: {} as never });
     expect(local.devAuth).not.toBeNull();
     expect(() => createRuntime(loadConfig({ DEV_AUTH_SECRET: "short" }), { storage: memoryStorage(), repo: {} as never })).toThrow(/DEV_AUTH_SECRET/);
+  });
+
+  it("product page fetch: the no-op one with no AI configured, so a run with no providers stays off the internet", async () => {
+    const none = createRuntime(loadConfig({ DEV_AUTH_SECRET: SECRET, VERTEX_PROJECT: "" }), { storage: memoryStorage(), repo: {} as never });
+    expect(none.fetchPage).toBe(noPageFetch);
+    const withAi = createRuntime(loadConfig({ DEV_AUTH_SECRET: SECRET, VERTEX_PROJECT: "p" }), { storage: memoryStorage(), repo: {} as never });
+    expect(withAi.fetchPage).not.toBe(noPageFetch);
   });
 
   it("issues and verifies Cognito-shaped dev tokens; admin group from ADMIN_EMAILS", async () => {
