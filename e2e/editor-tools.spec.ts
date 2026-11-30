@@ -21,7 +21,7 @@ async function selectOpening(page: Page, name: RegExp) {
 
 async function save(page: Page) {
   await saveButton(page).click();
-  await expect(page.getByText("Layout saved")).toBeVisible();
+  await expect(page.getByText("Layout saved").last()).toBeVisible();
 }
 
 /** A fresh account with a scanned room, signed in on the editor. */
@@ -40,7 +40,7 @@ test.describe("E2: keyboard editing (as the shortcut sheet lists it)", () => {
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("Shift+ArrowDown");
     await page.keyboard.press("ControlOrMeta+s");
-    await expect(page.getByText("Layout saved")).toBeVisible();
+    await expect(page.getByText("Layout saved").last()).toBeVisible();
     const moved = itemNamed((await latest(request, token, roomId)).layout!, "Nightstand 1");
     expect(moved.center[0]).toBeCloseTo(ns.center[0] + 0.05, 4);
     expect(moved.center[1]).toBeCloseTo(ns.center[1] - 0.25, 4);
@@ -709,7 +709,7 @@ test.describe("editor: when saving or loading goes wrong", () => {
     await expect(page.getByText("Unsaved changes")).toBeVisible();
     await page.unroute("**/api/rooms/*/layout");
     await toast.getByRole("button", { name: "Try again" }).click();
-    await expect(page.getByText("Layout saved")).toBeVisible();
+    await expect(page.getByText("Layout saved").last()).toBeVisible();
     expect((await latest(request, token, roomId)).version).toBe(2);
   });
 

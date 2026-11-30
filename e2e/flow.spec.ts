@@ -33,7 +33,7 @@ test("upload, scan, move an item, save, reload, share signed out, then turn shar
   const movedTransform = await shape.getAttribute("transform");
 
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(page.getByText("Layout saved")).toBeVisible();
+  await expect(page.getByText("Layout saved").last()).toBeVisible();
 
   await page.reload();
   await expect(plan).toBeVisible();

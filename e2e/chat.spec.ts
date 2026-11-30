@@ -172,7 +172,7 @@ test.describe("C2: each command applies and is saved", () => {
     await bubble.getByRole("button", { name: "Place here (1)" }).click();
     // The answer's bubble now says what was placed (its text changes, so find it again).
     await expect(assistantBubble(page, / placed\.$/)).toBeVisible();
-    await expect(page.getByText("Layout saved")).toBeVisible();
+    await expect(page.getByText("Layout saved").last()).toBeVisible();
     const after = await apiGet<Detail>(request, token, `/rooms/${roomId}`);
     expect(after.version).toBe(2);
     expect(after.layout!.items).toHaveLength(detail.layout!.items.length + 1);

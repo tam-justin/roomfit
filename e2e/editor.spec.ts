@@ -10,7 +10,7 @@ const saveButton = (page: Page) => page.getByRole("button", { name: "Save", exac
 
 async function save(page: Page) {
   await saveButton(page).click();
-  await expect(page.getByText("Layout saved")).toBeVisible();
+  await expect(page.getByText("Layout saved").last()).toBeVisible();
 }
 
 /** Select an item from the inspector's furniture list (nothing selected yet). */
@@ -232,7 +232,7 @@ test.describe("E8: saving over a newer version", () => {
     const c = await conflict(page);
     await c.dialog.getByRole("button", { name: "Keep mine" }).click();
     await expect(c.dialog).toHaveCount(0);
-    await expect(page.getByText("Layout saved")).toBeVisible();
+    await expect(page.getByText("Layout saved").last()).toBeVisible();
     const after = await latest(request, room.token, room.roomId);
     expect(after.version).toBe(c.start.version! + 2);
     expect(itemNamed(after.layout!, "Nightstand 2").center[0]).toBeCloseTo(c.ns.center[0] - 0.05, 3);

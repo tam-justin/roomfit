@@ -183,7 +183,7 @@ test("Z5: keyboard only: sign in, open a room, move an item, save, and share", a
   await expect(desk).toHaveAttribute("data-selected", "true");
   await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("ControlOrMeta+s");
-  await expect(page.getByText("Layout saved")).toBeVisible();
+  await expect(page.getByText("Layout saved").last()).toBeVisible();
   // The header comes before the plan: go back up to it.
   await tabTo(page.getByRole("button", { name: "Share" }), "Shift+Tab");
   await page.keyboard.press("Enter");

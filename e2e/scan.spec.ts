@@ -98,7 +98,7 @@ test.describe("S8: rooms that need review", () => {
     await expect(details).toContainText("The walls make a closed outline.");
     await expect(banner).toHaveCount(0);
     await page.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(page.getByText("Layout saved")).toBeVisible();
+    await expect(page.getByText("Layout saved").last()).toBeVisible();
     await expect.poll(async () => (await apiGet<Detail>(request, token, `/rooms/${roomId}`)).room.status).toBe("ready");
   });
 
@@ -122,7 +122,7 @@ test.describe("S8: rooms that need review", () => {
     await inspector.getByRole("button", { name: "keep this size" }).click();
     await expect(inspector.getByText("Check this size", { exact: true })).toHaveCount(0);
     await page.getByRole("button", { name: "Save", exact: true }).click();
-    await expect(page.getByText("Layout saved")).toBeVisible();
+    await expect(page.getByText("Layout saved").last()).toBeVisible();
     const after = await apiGet<Detail>(request, token, `/rooms/${roomId}`);
     expect(after.room.status).toBe("ready");
     expect((after.layout!.items.find((i) => i.id === flagged.id) as { check?: boolean }).check).toBe(false);

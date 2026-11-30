@@ -213,7 +213,7 @@ test.describe("F1, F2: typed sizes", () => {
     expect(await spots.count()).toBeGreaterThan(0);
     await expect(page.getByTestId("candidate")).toHaveCount(await spots.count());
     await spots.first().getByRole("button", { name: /^Place here: spot 1, / }).click();
-    await expect(page.getByText("Layout saved")).toBeVisible();
+    await expect(page.getByText("Layout saved").last()).toBeVisible();
     await expect(page.getByRole("complementary", { name: "Inspector" }).getByRole("heading", { name: "Bookshelf" })).toBeVisible();
     await expect(page.getByRole("complementary", { name: "Inspector" }).getByText("Set by you")).toBeVisible();
     const after = await apiGet<Detail>(request, room.token, `/rooms/${room.roomId}`);

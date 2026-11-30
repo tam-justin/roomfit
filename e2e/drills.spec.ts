@@ -200,7 +200,7 @@ test.describe("X4: database drill", () => {
 
       await setFailure(request, { name: "database", scope, on: false });
       await toast.getByRole("button", { name: "Try again" }).click();
-      await expect(page.getByText("Layout saved")).toBeVisible();
+      await expect(page.getByText("Layout saved").last()).toBeVisible();
       expect((await apiGet<Detail>(request, r.token, `/rooms/${r.roomId}`)).version).toBe(2);
       await other.getByRole("button", { name: "Try again" }).click();
       await expect(other.getByRole("application", { name: "Floor plan of E2E db room" })).toBeVisible();

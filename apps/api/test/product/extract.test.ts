@@ -103,7 +103,8 @@ describe("extractProduct", () => {
   });
 
   it("IKEA page read: URL context with the whole 60 s budget, cm converted, via page", async () => {
-    const { ai, steps, deps: d } = deps([pageRead({ name: "MALM Desk", width: 140, depth: 65, height: 73, units: "cm", variant: "white" })]);
+    // A fixed clock: the (failed) title fetch runs first, and real milliseconds there would come off the budget.
+    const { ai, steps, deps: d } = deps([pageRead({ name: "MALM Desk", width: 140, depth: 65, height: 73, units: "cm", variant: "white" })], { now: () => 0 });
     expect(await extractProduct(IKEA, d)).toEqual({ ok: true, name: "MALM Desk", size: [1.4, 0.65, 0.73], sourceUnits: "cm", variant: "white", via: "page" });
     expect(ai.calls).toHaveLength(1);
     expect(ai.calls[0]).toMatchObject({ urlContext: true, timeoutMs: BUDGET });
