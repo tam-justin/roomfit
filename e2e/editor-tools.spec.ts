@@ -1,5 +1,5 @@
 import type { APIRequestContext, Page } from "@playwright/test";
-import { apiGet, apiOk, expect, itemShape, openAssistant, openRoom, scannedRoom, sendChat, signIn, test, type Detail, type Layout } from "./helpers";
+import { apiGet, apiOk, devLogin, expect, itemShape, openAssistant, openRoom, scannedRoom, sendChat, signIn, test, type Detail, type Layout } from "./helpers";
 
 /** The editor's P1/P2 features (keyboard, inspector actions, catalog, units, size correction, openings, checks, view toggles, limits) and its failure paths. */
 
@@ -711,7 +711,7 @@ test.describe("editor: when saving or loading goes wrong", () => {
     await expect(page.getByRole("heading", { name: "This room doesn't exist" })).toBeVisible();
   });
 
-  test("a session that stops being valid mid-edit sends the user to sign in and back to the room", async ({ page, request, consoleErrors }) => {
+  test("a session that stops being valid mid-edit sends the user to sign in and back to the room, with the unsaved edit kept", async ({ page, request, consoleErrors }) => {
     consoleErrors.expect(/status of 401.*\/api\/rooms\/[^/]+\/layout\)$/, "the corrupted token makes PUT /rooms/{id}/layout answer 401");
     const { email, roomId, detail } = await editorRoom(page, request, "token");
     await page.evaluate(() => {
@@ -726,5 +726,12 @@ test.describe("editor: when saving or loading goes wrong", () => {
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).toHaveURL(`/rooms/${roomId}`);
     await expect(plan(page)).toBeVisible();
+    // The move made before the session ended is back, unsaved, and saves normally.
+    await expect(page.getByText("Your unsaved changes are back")).toBeVisible();
+    await expect(page.getByText("Unsaved changes", { exact: true })).toBeVisible();
+    await save(page);
+    const desk = itemNamed(detail.layout!, "Desk");
+    const after = itemNamed((await latest(request, (await devLogin(request, email)), roomId)).layout!, "Desk");
+    expect(after.center[0]).toBeCloseTo(desk.center[0] - 0.05, 3);
   });
 });

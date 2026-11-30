@@ -120,6 +120,8 @@ export interface WorkspaceHandle {
   dirty(): boolean;
   /** Replace the room with a server copy (no local undo history, not dirty). */
   load(room: Room): void;
+  /** Apply `room` as one undoable, unsaved edit (e.g. restoring edits kept through a re-sign-in). */
+  edit(room: Room, label: string): void;
   /** Drop unsaved edits: back to the last saved layout (not dirty). */
   revert(): Promise<void>;
   /** The server now holds `room` (e.g. a conflict re-save); `from` is the editor room it was made from, if pruned. */
@@ -310,6 +312,7 @@ function WorkspaceInner({
       room: () => latest.current.state.room,
       dirty: () => latest.current.state.dirty,
       load: (r) => dispatch({ type: "replaceRoom", room: r }),
+      edit: (r, label) => dispatch({ type: "applyRoomEdit", room: r, label }),
       // Waits for a running save first, so the revert lands on the room the server actually has.
       revert: async () => {
         if (inFlight.current) await inFlight.current;

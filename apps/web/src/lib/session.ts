@@ -77,6 +77,9 @@ export function setSession(s: Session | null) {
   listeners.forEach((fn) => fn());
 }
 
+/** Calls `fn` whenever this tab signs in or out (including a 401 signing it out); returns the unsubscribe. */
+export const onSessionChange = (fn: () => void) => subscribe(fn);
+
 export function useSession() {
   const session = useSyncExternalStore(subscribe, getSession, () => null);
   const signOut = useCallback(() => setSession(null), []);
