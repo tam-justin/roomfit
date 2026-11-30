@@ -130,7 +130,7 @@ export interface WorkspaceHandle {
   revert(): Promise<void>;
   /** The server now holds `room` (e.g. a conflict re-save); `from` is the editor room it was made from, if pruned. */
   markSaved(room: Room, from?: Room): void;
-  /** Add an item as an undoable local edit and select it; `save` then saves it as a new version. */
+  /** Add an item as an undoable local edit and select it; `save` saves it as a new version if nothing else is unsaved. */
   addItem(item: Item, opts?: { save?: boolean }): void;
   /** Flash these items on the plan for a moment. */
   highlight(ids: string[]): void;
@@ -329,8 +329,10 @@ function WorkspaceInner({
       },
       markSaved: (r, from) => dispatch({ type: "markSaved", room: r, from }),
       addItem: (it, opts) => {
+        // Saved on its own only when nothing else is unsaved; otherwise Save stores it with the rest.
+        const clean = !latest.current.state.dirty;
         dispatch({ type: "addItem", item: it });
-        if (opts?.save) setSaveSoon(true);
+        if (opts?.save && clean) setSaveSoon(true);
       },
       highlight: (ids) => setHighlightIds([...ids]),
       save: () => latest.current.save(),
@@ -341,7 +343,8 @@ function WorkspaceInner({
 
   useEffect(() => onDirtyChange?.(state.dirty), [state.dirty, onDirtyChange]);
 
-  // Accepting a "will it fit" spot saves it as a new version (through the normal save).
+  // Accepting a "will it fit" spot (or an assistant candidate) saves it as a new version through the normal save,
+  // but only when it is the sole unsaved change: other unsaved edits are never saved behind the user's back.
   const [saveSoon, setSaveSoon] = useState(false);
   useEffect(() => {
     if (!saveSoon || !state.dirty) return;
@@ -424,9 +427,10 @@ function WorkspaceInner({
 
   const placeSpot = (spot: Spot, request: FitRequest) => {
     const newItem = itemForSpot(room, request, spot);
+    const clean = !state.dirty;
     dispatch({ type: "addItem", item: newItem });
     openTool("items");
-    if (onSave && !readOnly) setSaveSoon(true);
+    if (onSave && !readOnly && clean) setSaveSoon(true);
     else toast.success(`${newItem.name} placed`, { action: { label: "Undo", onClick: () => dispatch({ type: "undo" }) } });
   };
 

@@ -228,6 +228,29 @@ describe("room workspace wired to the API", () => {
       expect(saved.items.at(-1)).toMatchObject({ type: "sofa", size: [1.8, 0.9, 0.85] });
     });
 
+    it("Place here on an assistant spot with other unsaved edits adds it unsaved instead of saving everything", async () => {
+      const { api, user } = open({
+        [`POST /rooms/${ID}/chat`]: {
+          kind: "answer",
+          reply: "Yes, it fits in 1 spot.",
+          candidates: [{ center: [1.0, 2.6], angle: 0, size: [1.8, 0.9, 0.85] }],
+          messageId: 5,
+          version: 3,
+        },
+        [`PUT /rooms/${ID}/layout`]: { version: 4, warnings: [] },
+      });
+      await screen.findByRole("application");
+      await ask(user, "will a 180 x 90 x 85 cm sofa fit?");
+      expect(await screen.findByText("Yes, it fits in 1 spot.")).toBeInTheDocument();
+      // An edit made after the answer, still unsaved when the spot is placed.
+      await editBed();
+      await user.click(screen.getByRole("button", { name: "Place here" }));
+      await waitFor(() => expect(document.querySelectorAll('[data-testid="item"]')).toHaveLength(bedroom.items.length + 1));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(api.called(`PUT /rooms/${ID}/layout`)).toHaveLength(0);
+      expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    });
+
     it("AI unavailable shows a plain retryable message", async () => {
       let down = true;
       const { user } = open({
