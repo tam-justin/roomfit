@@ -1,0 +1,89 @@
+import type { Item, Room } from "@roomfit/schema";
+import { parseSize, type Units } from "@roomfit/geometry";
+
+export type RefKind = "item" | "door" | "window" | "wall";
+
+export type Resolved =
+  | { ok: true; kind: RefKind; id: string }
+  | { ok: false; reason: "ambiguous" | "unknown"; options: string[] };
+
+const norm = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[_-]+/g, " ")
+    .replace(/^(the|a|an|my)\s+/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+const plural = (s: string) => s.replace(/(es|s)$/, "");
+
+/** Label for one item in a "which one?" question; repeated names get their ID. */
+function itemLabel(room: Room, it: Item): string {
+  const dup = room.items.filter((o) => o.name.toLowerCase() === it.name.toLowerCase()).length > 1;
+  return dup ? `${it.name} (${it.id})` : it.name;
+}
+
+/**
+ * Resolve a reference the model picked to a stable ID. Exact IDs win; otherwise names and types are matched,
+ * and more than one match is ambiguous. Code never guesses between equally good matches.
+ */
+export function resolveRef(room: Room, raw: string, kinds: readonly RefKind[]): Resolved {
+  const text = raw.trim();
+  const t = norm(text);
+  const lower = text.toLowerCase();
+  const pools: { kind: RefKind; id: string; label: string; names: string[] }[] = [];
+  if (kinds.includes("item")) {
+    for (const it of room.items) pools.push({ kind: "item", id: it.id, label: itemLabel(room, it), names: [it.name, it.type.replace(/_/g, " ")] });
+  }
+  if (kinds.includes("door")) room.doors.forEach((d, i) => pools.push({ kind: "door", id: d.id, label: `door ${d.id}`, names: ["door", `door ${i + 1}`] }));
+  if (kinds.includes("window")) {
+    room.windows.forEach((w, i) => pools.push({ kind: "window", id: w.id, label: `${w.kind} ${w.id}`, names: [w.kind, `${w.kind} ${i + 1}`] }));
+  }
+  if (kinds.includes("wall")) room.walls.forEach((w) => pools.push({ kind: "wall", id: w.id, label: `wall ${w.id}`, names: ["wall"] }));
+
+  const byId = pools.filter((p) => p.id.toLowerCase() === lower || `${p.kind} ${p.id}`.toLowerCase() === lower);
+  if (byId.length === 1) return { ok: true, kind: byId[0]!.kind, id: byId[0]!.id };
+
+  // A bare type word ("chair") with several items of that type is ambiguous even if one is named just "Chair".
+  const sameType = pools.filter((p) => p.kind === "item" && plural(norm(p.names[1]!)) === plural(t));
+  if (sameType.length > 1) return { ok: false, reason: "ambiguous", options: sameType.map((p) => p.label) };
+
+  const exact = pools.filter((p) => norm(p.names[0]!) === t);
+  if (exact.length === 1) return { ok: true, kind: exact[0]!.kind, id: exact[0]!.id };
+  if (exact.length > 1) return { ok: false, reason: "ambiguous", options: exact.map((p) => p.label) };
+
+  const loose = pools.filter((p) =>
+    p.names.some((n) => {
+      const nn = norm(n);
+      return nn === t || plural(nn) === plural(t) || nn.includes(t) || (t.includes(nn) && nn.length >= 3);
+    }),
+  );
+  if (loose.length === 1) return { ok: true, kind: loose[0]!.kind, id: loose[0]!.id };
+  if (loose.length > 1) return { ok: false, reason: "ambiguous", options: loose.map((p) => p.label) };
+  return { ok: false, reason: "unknown", options: pools.filter((p) => p.kind === "item").map((p) => p.label) };
+}
+
+export function listOptions(options: readonly string[]): string {
+  if (options.length <= 1) return options.join("");
+  return `${options.slice(0, -1).join(", ")} or ${options[options.length - 1]}`;
+}
+
+const NUM = String.raw`\d+(?:[.,]\d+)?`;
+const UNIT = String.raw`(?:mm|cm|m|in|inch(?:es)?|ft|feet|foot|met(?:er|re)s?|centimet(?:er|re)s?|millimet(?:er|re)s?|"|″|'|′)(?![a-z])`;
+const LEN = String.raw`${NUM}\s*(?:${UNIT})?(?:\s*${NUM}\s*(?:in|inch(?:es)?|"|″)(?![a-z]))?`;
+const SIZE_RE = new RegExp(String.raw`${LEN}(?:\s*(?:x|×|\*|by)\s*${LEN})+`, "gi");
+
+/** Size spans typed in free text, parsed by code ("a 180 x 90 x 85 cm sofa", "6 ft by 3 ft"). Metres. */
+export function extractSize(text: string, units: Units): number[] | null {
+  for (const m of text.matchAll(SIZE_RE)) {
+    const parsed = parseSize(m[0].trim(), units);
+    if (parsed && parsed.length >= 2 && parsed.length <= 3) return parsed;
+  }
+  const whole = parseSize(text.trim(), units);
+  return whole && whole.length >= 2 && whole.length <= 3 ? whole : null;
+}
+
+export const MIN_SIDE = 0.1;
+export const MAX_SIDE = 4;
+/** Height assumed when only a footprint is typed. */
+export const DEFAULT_HEIGHT = 0.75;

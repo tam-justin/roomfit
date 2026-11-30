@@ -1,0 +1,24 @@
+{
+  "name": "@roomfit/api",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --env-file=../../.env.local src/local/server.ts",
+    "migrate": "tsx --env-file=../../.env.local src/local/migrate.ts",
+    "bucket": "tsx --env-file=../../.env.local src/local/ensureBucket.ts",
+    "import-scan": "tsx --env-file=../../.env.local src/local/importScan.ts",
+    "test-server": "tsx src/local/testServer.ts"
+  },
+  "dependencies": {
+    "@roomfit/adapters": "*",
+    "@roomfit/geometry": "*",
+    "@roomfit/schema": "*",
+    "express": "^5.3.0",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "pg": "^8.23.1"
+  }
+}

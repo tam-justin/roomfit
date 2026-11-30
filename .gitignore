@@ -1,0 +1,40 @@
+# Local-only planning material
+plans/
+diagrams/
+.omc/
+
+# Secrets and local config
+.env
+.env.*
+!.env.example
+*.key.json
+service-account*.json
+
+# Build and tooling output
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+playwright-report/
+e2e/.fixtures/
+test-results/
+.vite/
+.serverless/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Real scan data and media never enter the repo
+*.MOV
+*.mov
+*.mp4
+*.ply
+scan/results/
+
+.DS_Store
+
+# Editor and backup leftovers
+*.bak

@@ -1,0 +1,323 @@
+{
+ "frames_used": 80,
+ "frames_considered": 160,
+ "video_seconds": 41.0,
+ "alignment": {
+  "floor": "synthetic fixture",
+  "wall_turn_degrees": 0.0
+ },
+ "scale": {
+  "factor": 1.0,
+  "method": "synthetic fixture",
+  "label": "approximate size",
+  "explanation": "Invented numbers for tests."
+ },
+ "point_cloud": {
+  "ceiling_height_m": 2.6,
+  "room_length_x_m": 5,
+  "room_width_y_m": 4.5
+ },
+ "layout": {
+  "walls": [
+   {
+    "id": 10,
+    "a": [
+     0,
+     0,
+     0.03
+    ],
+    "b": [
+     5,
+     0,
+     0.03
+    ],
+    "height": 2.44,
+    "thickness": 0.0,
+    "scan_points": 20000,
+    "seen": true,
+    "blur_cm": 6.0,
+    "approximate": false
+   },
+   {
+    "id": 11,
+    "a": [
+     5,
+     0,
+     0.03
+    ],
+    "b": [
+     5,
+     2.5,
+     0.03
+    ],
+    "height": 2.44,
+    "thickness": 0.0,
+    "scan_points": 20000,
+    "seen": true,
+    "blur_cm": 6.0,
+    "approximate": false
+   },
+   {
+    "id": 12,
+    "a": [
+     5,
+     2.5,
+     0.03
+    ],
+    "b": [
+     2.5,
+     2.5,
+     0.03
+    ],
+    "height": 2.44,
+    "thickness": 0.0,
+    "scan_points": 20000,
+    "seen": true,
+    "blur_cm": 6.0,
+    "approximate": false
+   },
+   {
+    "id": 13,
+    "a": [
+     2.5,
+     4.5,
+     0.03
+    ],
+    "b": [
+     2.5,
+     2.5,
+     0.03
+    ],
+    "height": 2.44,
+    "thickness": 0.0,
+    "scan_points": 20000,
+    "seen": true,
+    "blur_cm": 6.0,
+    "approximate": false
+   },
+   {
+    "id": 14,
+    "a": [
+     2.5,
+     4.5,
+     0.03
+    ],
+    "b": [
+     0,
+     4.5,
+     0.03
+    ],
+    "height": 2.44,
+    "thickness": 0.0,
+    "scan_points": 20000,
+    "seen": true,
+    "blur_cm": 6.0,
+    "approximate": false
+   },
+   {
+    "id": 15,
+    "a": [
+     0,
+     4.5,
+     0.03
+    ],
+    "b": [
+     0,
+     0,
+     0.03
+    ],
+    "height": 2.44,
+    "thickness": 0.0,
+    "scan_points": 20000,
+    "seen": true,
+    "blur_cm": 6.0,
+    "approximate": false
+   }
+  ],
+  "doors": [
+   {
+    "id": 0,
+    "wall_id": 10,
+    "center": [
+     1.0,
+     0.0,
+     1.03
+    ],
+    "width": 0.9,
+    "height": 2.0
+   }
+  ],
+  "windows": [
+   {
+    "id": 0,
+    "wall_id": 11,
+    "center": [
+     5.0,
+     1.2,
+     1.53
+    ],
+    "width": 1.2,
+    "height": 1.2
+   },
+   {
+    "id": 1,
+    "wall_id": 15,
+    "center": [
+     0.0,
+     3.5,
+     1.23
+    ],
+    "width": 0.6,
+    "height": 1.6,
+    "kind": "mirror"
+   },
+   {
+    "id": 2,
+    "wall_id": 13,
+    "center": [
+     2.5,
+     3.5,
+     1.03
+    ],
+    "width": 0.8,
+    "height": 2.0,
+    "actually": "door"
+   }
+  ],
+  "boxes": [
+   {
+    "center": [
+     3.75,
+     2.05,
+     0.4
+    ],
+    "angle": 0.0,
+    "size": [
+     2.0,
+     0.85,
+     0.8
+    ],
+    "label": "couch",
+    "frames": 12,
+    "confidence": 0.5,
+    "id": 0,
+    "rules": [
+     "re-fit from point heights: seat 2.00 m long, backrest on one long side"
+    ],
+    "back_dir": [
+     0.0,
+     1.0
+    ]
+   },
+   {
+    "center": [
+     1.2,
+     1.5,
+     0.5
+    ],
+    "angle": 0.7,
+    "size": [
+     0.55,
+     0.55,
+     1.0
+    ],
+    "label": "chair",
+    "frames": 12,
+    "confidence": 0.66,
+    "id": 1
+   },
+   {
+    "center": [
+     1.6,
+     2.0,
+     0.475
+    ],
+    "angle": 2.3,
+    "size": [
+     0.5,
+     0.52,
+     0.95
+    ],
+    "label": "chair",
+    "frames": 12,
+    "confidence": 0.41,
+    "id": 2
+   },
+   {
+    "center": [
+     1.2,
+     0.9,
+     0.375
+    ],
+    "angle": 0.52,
+    "size": [
+     1.4,
+     0.7,
+     0.75
+    ],
+    "label": "desk",
+    "frames": 12,
+    "confidence": 0.58,
+    "id": 3,
+    "size_source": "SAM 3D Objects (whole shape)"
+   },
+   {
+    "center": [
+     0.2,
+     3.0,
+     0.95
+    ],
+    "angle": 1.5707963267948966,
+    "size": [
+     1.0,
+     0.35,
+     1.9
+    ],
+    "label": "bookcase",
+    "frames": 12,
+    "confidence": 0.47,
+    "id": 4,
+    "back_wall": 15
+   },
+   {
+    "center": [
+     4.0,
+     0.3,
+     0.425
+    ],
+    "angle": 0.1,
+    "size": [
+     0.9,
+     0.5,
+     0.85
+    ],
+    "label": "chest of drawers",
+    "frames": 12,
+    "confidence": 0.44,
+    "id": 5,
+    "size_source": "estimated (partly hidden)"
+   },
+   {
+    "center": [
+     4.6,
+     2.1,
+     0.55
+    ],
+    "angle": 0.0,
+    "size": [
+     0.4,
+     0.4,
+     1.1
+    ],
+    "label": "plant",
+    "frames": 12,
+    "confidence": 0.3,
+    "id": 6
+   }
+  ],
+  "walls_before_cleanup": 6,
+  "wall_fit_notes": []
+ },
+ "furniture_method": "synthetic",
+ "furniture_note": null
+}

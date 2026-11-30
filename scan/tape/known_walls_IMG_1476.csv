@@ -1,0 +1,8 @@
+wall,measured_in,note,ref_mid_x,ref_mid_y,ref_axis,ref_len_in
+W0,175,friend's tape,3.50,-0.40,x,169
+W1,130,friend's tape,5.65,1.25,y,130
+W2,78,friend's tape,4.59,2.90,x,84
+W3+W4,60,one slanted wall behind the bookshelf (plan split it in two),3.33;2.97,2.78;2.42,d;d,18;23
+W5,28,friend's tape,2.74,1.58,y,47
+W6,56,friend's tape; has the door,2.02,1.00,x,52
+W7,59,friend's tape; should have a door,1.35,0.30,y,55

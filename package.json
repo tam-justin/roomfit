@@ -1,0 +1,47 @@
+{
+  "name": "roomfit",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run db:up && npm run migrate && concurrently -n api,web -c cyan,magenta \"npm run dev -w @roomfit/api\" \"npm run dev -w @roomfit/web\"",
+    "db:up": "docker compose up -d --wait",
+    "db:down": "docker compose down",
+    "migrate": "npm run migrate -w @roomfit/api",
+    "import-scan": "npm run import-scan -w @roomfit/api --",
+    "build": "npm run build -w @roomfit/web",
+    "lint": "eslint .",
+    "typecheck": "tsc -b && tsc -p apps/web --noEmit && tsc -p e2e --noEmit",
+    "test": "vitest run",
+    "test:real": "vitest run --config vitest.real.config.ts",
+    "test:e2e": "playwright test",
+    "offline": "npm run db:up && npm run migrate && npm run bucket -w @roomfit/api && serverless offline --stage local",
+    "offline:check": "vitest run --config apps/api/vitest.offline.config.ts"
+  },
+  "overrides": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^24.19.4",
+    "concurrently": "^10.0.7",
+    "eslint": "^9.39.5",
+    "globals": "^17.14.0",
+    "serverless": "^4.47.0",
+    "serverless-offline": "^14.8.5",
+    "serverless-step-functions": "^3.31.2",
+    "tsx": "^4.23.15",
+    "typescript": "~5.9",
+    "typescript-eslint": "^8.74.0",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  }
+}

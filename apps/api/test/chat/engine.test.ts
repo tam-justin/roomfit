@@ -1,0 +1,441 @@
+import { AiUnavailableError, createAiClient, createFakeAi, type FakeStep } from "@roomfit/adapters/ai";
+import { findSpots, footprint, isHeadboardOf, normalizeAngle, roomProblems, walkway, withDismissals, type Units } from "@roomfit/geometry";
+import { convertScanResult, Room, type Item } from "@roomfit/schema";
+import { loadFixture, type FixtureName } from "@roomfit/schema/fixtures";
+import { describe, expect, it } from "vitest";
+import { parseCommand } from "../../src/chat/commands.js";
+import { describeRoom } from "../../src/chat/describe.js";
+import { CHAT_BUDGET_MS, CHAT_THINKING, runChat, type ChatOutcome } from "../../src/chat/engine.js";
+import { extractSize, resolveRef } from "../../src/chat/resolve.js";
+import { finish, placeItem } from "../../src/chat/checks.js";
+import { roomContext } from "@roomfit/geometry";
+
+function fixtureRoom(name: FixtureName = "rect-bedroom"): Room {
+  const r = convertScanResult(loadFixture(name));
+  if (!r.ok) throw new Error(r.reason);
+  return r.room;
+}
+
+/** The synthetic bedroom with the desk chair tucked in front of the desk (no pre-existing overlap). */
+function bedroom(): Room {
+  const room = fixtureRoom();
+  const chair = room.items.find((i) => i.id === "i4")!;
+  chair.center = [2.2, 0.88];
+  chair.angle = 0;
+  expect(Object.values(roomProblems(room)).flat().filter((p) => p.level === "bad")).toEqual([]);
+  return room;
+}
+
+function extra(id: string, name: string, type: Item["type"], center: [number, number], size: [number, number, number], angle = 0): Item {
+  return { id, type, name, center, angle, size, size_source: "user", back_wall_id: null, size_note: null, check: false, check_reason: null, origin: "user", rules: [] };
+}
+
+const say = (cmd: unknown) => JSON.stringify(cmd);
+
+async function chat(room: Room, message: string, script: FakeStep[], units: Units = "cm") {
+  const ai = createFakeAi(script);
+  const out = await runChat({ room, message, history: [], ai, units });
+  return { out, ai };
+}
+
+function badKeys(room: Room): Set<string> {
+  const out = new Set<string>();
+  for (const [id, ps] of Object.entries(roomProblems(room))) for (const p of ps) if (p.level === "bad") out.add(`${id}|${p.code}|${p.otherId ?? ""}`);
+  return out;
+}
+
+function expectNoNewBad(before: Room, after: Room) {
+  const b = badKeys(before);
+  expect([...badKeys(after)].filter((k) => !b.has(k))).toEqual([]);
+  const reachBefore = new Set(walkway(before).unreachable);
+  expect(walkway(after).unreachable.filter((id) => !reachBefore.has(id))).toEqual([]);
+}
+
+function changed(out: ChatOutcome): Room {
+  if (out.kind !== "applied" && out.kind !== "preview") throw new Error(`expected a room change, got ${out.kind}: ${out.reply}`);
+  expect(() => Room.parse(out.room)).not.toThrow();
+  return out.room;
+}
+
+describe("room description and prompt", () => {
+  it("lists stable IDs, sizes in the user's units and places relative to walls", () => {
+    const text = describeRoom(roomContext(bedroom()), "cm");
+    expect(text).toContain("- w1: 320 cm long, meets w0 and w2");
+    expect(text).toContain("- d0: door, 80 cm wide, on wall w3, centred 60 cm from the w0 corner");
+    expect(text).toContain("- win0: window, 100 cm wide, bottom edge 80 cm above the floor, on wall w1, centred 140 cm from the w2 corner");
+    expect(text).toMatch(/- i3: "Desk" \(desk\), 120 × 60 × 75 cm, back against wall w0, 80 cm from the w1 corner; front faces wall w2/);
+    expect(text).toMatch(/- i4: "Desk chair" \(chair\), 50 × 50 × 90 cm, free-standing/);
+    expect(describeRoom(roomContext(bedroom()), "ft")).toContain("- w0: 11′ 10″ long");
+  });
+
+  it("sends the room, history and the message to the model as JSON", async () => {
+    const room = bedroom();
+    const ai = createFakeAi([say({ command: "answer", text: "It's a bedroom." })]);
+    const out = await runChat({ room, message: "what room is this?", history: [{ role: "user", text: "hi" }, { role: "assistant", text: "hello" }], ai, units: "cm" });
+    expect(out).toEqual({ kind: "answer", reply: "It's a bedroom." });
+    expect(ai.calls[0]!.json).toBe(true);
+    expect(ai.calls[0]!.system).toContain("i3: \"Desk\"");
+    expect(ai.calls[0]!.messages.map((m) => m.text)).toEqual(["hi", "hello", "what room is this?"]);
+    expect(ai.calls[0]).toMatchObject({ thinking: CHAT_THINKING, timeoutMs: CHAT_BUDGET_MS });
+  });
+
+  it("the retry after an unreadable reply only gets what is left of the turn's budget", async () => {
+    let t = 0;
+    const slowJunk = () => ((t += 20_000), "not json");
+    const ai = createFakeAi([slowJunk, say({ command: "answer", text: "ok" })]);
+    expect(await runChat({ room: bedroom(), message: "hm", history: [], ai, units: "cm", now: () => t })).toMatchObject({ kind: "answer", reply: "ok" });
+    expect(ai.calls[1]!.timeoutMs).toBe(CHAT_BUDGET_MS - 20_000);
+
+    t = 0;
+    const slower = () => ((t += CHAT_BUDGET_MS - 2_000), "not json");
+    const late = createFakeAi([slower]);
+    expect(await runChat({ room: bedroom(), message: "hm", history: [], ai: late, units: "cm", now: () => t })).toMatchObject({ kind: "clarify" });
+    expect(late.calls).toHaveLength(1);
+  });
+});
+
+describe("commands are applied only when the checks pass", () => {
+  it("move the desk under the window: back against the window wall, no new problems", async () => {
+    const room = bedroom();
+    const { out } = await chat(room, "move the desk under the window", [say({ command: "move", item: "i3", to: { target: "win0", relation: "under" } })]);
+    expect(out.kind).toBe("applied");
+    const after = changed(out);
+    const desk = after.items.find((i) => i.id === "i3")!;
+    expect(desk.back_wall_id).toBe("w1");
+    expect(desk.origin).toBe("chat");
+    // Back (local -y) faces +x, the window wall at x = 3.6, and the desk sits across the window's span (y 1.3–2.3).
+    expect(Math.cos(desk.angle)).toBeCloseTo(0, 6);
+    expect(Math.sin(desk.angle)).toBeCloseTo(1, 6);
+    expect(3.6 - (desk.center[0] + desk.size[1] / 2)).toBeLessThan(0.1);
+    expect(Math.abs(desk.center[1] - 1.8)).toBeLessThan(0.35);
+    expectNoNewBad(room, after);
+    // Everything else is untouched.
+    expect(after.items.filter((i) => i.id !== "i3")).toEqual(room.items.filter((i) => i.id !== "i3"));
+    expect(out.reply).toMatch(/^Moved the desk under the window: it's now back against wall w1/);
+    expect(out.reply).toContain("nothing new is in the way");
+    expect(out).toMatchObject({ command: { command: "move", item: "i3", to: { target: "win0", relation: "under" } } });
+  });
+
+  it("resolves names as well as IDs and accepts relation synonyms", async () => {
+    const room = bedroom();
+    const { out } = await chat(room, "put the desk below the window", [say({ command: "move", item: "desk", to: { target: "window", relation: "below" } })]);
+    expect(changed(out).items.find((i) => i.id === "i3")!.back_wall_id).toBe("w1");
+  });
+
+  it("place_near puts the item next to its target", async () => {
+    const room = bedroom();
+    const { out } = await chat(room, "put nightstand 1 next to the desk", [say({ command: "place_near", item: "i1", target: "i3", side: null })]);
+    const after = changed(out);
+    expect(out.kind).toBe("applied");
+    const ns = after.items.find((i) => i.id === "i1")!;
+    const desk = after.items.find((i) => i.id === "i3")!;
+    const gap = Math.hypot(ns.center[0] - desk.center[0], ns.center[1] - desk.center[1]);
+    expect(gap).toBeLessThan(1.6);
+    expectNoNewBad(room, after);
+  });
+
+  it("a nightstand next to the bed goes by the head, not the middle of a side", async () => {
+    const room = bedroom();
+    const ns1 = room.items.find((i) => i.id === "i1")!;
+    ns1.center = [3.3, 1.0];
+    const { out } = await chat(room, "put nightstand 1 next to the bed", [say({ command: "place_near", item: "i1", target: "i0", side: null })]);
+    const after = changed(out);
+    const bed = after.items.find((i) => i.id === "i0")!;
+    const ns = after.items.find((i) => i.id === "i1")!;
+    const front: [number, number] = [-Math.sin(bed.angle), Math.cos(bed.angle)];
+    const rel = [ns.center[0] - bed.center[0], ns.center[1] - bed.center[1]];
+    // Back in line with the bed's head (within 10 cm), beside a long side, facing the same way.
+    expect(-(rel[0]! * front[0] + rel[1]! * front[1])).toBeGreaterThan(bed.size[1] / 2 - ns.size[1] / 2 - 0.1);
+    expect(Math.abs(rel[0]! * front[1] - rel[1]! * front[0])).toBeGreaterThan(bed.size[0] / 2);
+    expect(Math.cos(ns.angle - bed.angle)).toBeGreaterThan(0.999);
+    expect(out.reply).toMatch(/^Moved the nightstand 1 next to the bed, by its head: /);
+    expectNoNewBad(room, after);
+  });
+
+  it("move against a wall and to the middle of the room", async () => {
+    const room = bedroom();
+    const a = await chat(room, "move the chair against wall w1", [say({ command: "move", item: "i4", to: { target: "w1", relation: "against" } })]);
+    expect(changed(a.out).items.find((i) => i.id === "i4")!.back_wall_id).toBe("w1");
+    expectNoNewBad(room, changed(a.out));
+
+    // The bedroom's middle is the bed: refused, naming it.
+    const b = await chat(room, "move the chair to the middle", [say({ command: "move", item: "i4", to: { target: null, relation: "center of room" } })]);
+    expect(b.out).toMatchObject({ kind: "refused", reasons: ["The bed is in the way"] });
+
+    // The office has free floor in the middle.
+    const office = fixtureRoom("l-shape-office");
+    const c = await chat(office, "move the plant to the middle", [say({ command: "move", item: "i6", to: { target: null, relation: "middle" } })]);
+    const plant = changed(c.out).items.find((i) => i.id === "i6")!;
+    expect(plant.origin).toBe("chat");
+    expectNoNewBad(office, changed(c.out));
+  });
+
+  it("rotate snaps to 15° and keeps the checks", async () => {
+    const room = bedroom();
+    const { out } = await chat(room, "turn the desk around", [say({ command: "rotate", item: "i3", degrees: 178 })]);
+    expect(out.kind).toBe("applied");
+    const desk = changed(out).items.find((i) => i.id === "i3")!;
+    expect(desk.angle).toBeCloseTo(Math.PI, 6);
+    expect(desk.origin).toBe("chat");
+    expect(out.kind === "applied" && out.command).toMatchObject({ degrees: 180 });
+    expect(out.reply).toContain("Turned the desk 180°");
+  });
+
+  it("a move that covers a window goes ahead and says so; one that blocks a door is refused", async () => {
+    const room = bedroom();
+    room.items.push(extra("b1", "Tall bookshelf", "bookshelf", [3.0, 1.0], [0.8, 0.3, 1.8]));
+    const { out } = await chat(room, "put the tall bookshelf under the window", [say({ command: "move", item: "b1", to: { target: "win0", relation: "under" } })]);
+    const after = changed(out);
+    expect(after.items.find((i) => i.id === "b1")!.back_wall_id).toBe("w1");
+    expect(out.reply).toMatch(/Heads up: .*covers part of the window/);
+
+    // Code-level: an item moved into a door's swing is refused, whatever the user asked.
+    const ctx = roomContext(room);
+    const inSwing = placeItem(room, "b1", [0.45, 0.6], 0);
+    const refused = finish(ctx, inSwing, { command: "move" }, "applied", "Moved it.", "move the tall bookshelf", "cm");
+    expect(refused).toMatchObject({ kind: "refused" });
+    expect(refused.reply).toMatch(/door/);
+  });
+
+  it("refuses a rotation that would push the bed through a wall", async () => {
+    const { out } = await chat(bedroom(), "rotate the bed 90 degrees", [say({ command: "rotate", item: "i0", degrees: 90 })]);
+    expect(out.kind).toBe("refused");
+    if (out.kind !== "refused") return;
+    expect(out.reasons).toEqual(["The bed overlaps the nightstand 1", "The bed overlaps the nightstand 2"]);
+    expect(out.reply).toMatch(/^I didn't turn the bed: /);
+  });
+
+  it("refuses a move when the target spot is fully occupied, naming what's in the way", async () => {
+    const room = bedroom();
+    room.items.push(extra("i9", "Dresser", "dresser", [3.35, 1.8], [1.6, 0.5, 0.7], Math.PI / 2));
+    expect(badKeys(room).size).toBe(0);
+    const { out } = await chat(room, "move the desk under the window", [say({ command: "move", item: "i3", to: { target: "win0", relation: "under" } })]);
+    expect(out.kind).toBe("refused");
+    if (out.kind !== "refused") return;
+    expect(out.reasons).toContain("The dresser is in the way");
+    expect(out.reply).toBe("I can't move the desk under the window: The dresser is in the way.");
+  });
+
+  it("a headboard behind the bed is not in the way: moving the bed against its wall puts the head end at the headboard", async () => {
+    const room = bedroom();
+    room.items = room.items.filter((i) => i.type !== "nightstand" && i.type !== "chair");
+    const hb = extra("i9", "Headboard", "headboard", [1.8, 3.15], [1.58, 0.1, 1.0], Math.PI);
+    room.items.push(hb);
+    expect(badKeys(room).size).toBe(0); // the bed already touches it: intended, no overlap
+    // Turn the bed sideways in the middle of the room, then ask for it back against the headboard wall.
+    Object.assign(room.items.find((i) => i.id === "i0")!, { center: [1.8, 1.9], angle: Math.PI / 2, back_wall_id: null });
+    expect(badKeys(room).size).toBe(0);
+    expect(resolveRef(room, "headboard", ["item"])).toEqual({ ok: true, kind: "item", id: "i9" });
+    expect(resolveRef(room, "the bed", ["item"])).toEqual({ ok: true, kind: "item", id: "i0" });
+
+    const { out } = await chat(room, "move the bed back against the headboard wall", [say({ command: "move", item: "bed", to: { target: "w2", relation: "against" } })]);
+    const after = changed(out);
+    const bed = after.items.find((i) => i.id === "i0")!;
+    expect(isHeadboardOf(bed, after.items.find((i) => i.id === "i9")!)).toBe(true);
+    expect(bed.center[0]).toBeCloseTo(1.8, 6);
+    expectNoNewBad(room, after);
+  });
+
+  it("remove returns a preview without the item", async () => {
+    const room = bedroom();
+    const { out } = await chat(room, "get rid of the desk", [say({ command: "remove", item: "i3" })]);
+    expect(out.kind).toBe("preview");
+    const after = changed(out);
+    expect(after.items.map((i) => i.id)).toEqual(["i0", "i1", "i2", "i4"]);
+    expect(room.items).toHaveLength(5);
+    expect(out.reply).toMatch(/^Remove the desk\? This is a preview/);
+  });
+
+  it("suggest_layout previews a layout with more open floor and no new problems", async () => {
+    const room = bedroom();
+    const { out } = await chat(room, "give me more walking space", [say({ command: "suggest_layout", goal: "more walking space" })]);
+    expect(out.kind).toBe("preview");
+    const after = changed(out);
+    expect(walkway(after).openArea).toBeGreaterThan(walkway(room).openArea);
+    expectNoNewBad(room, after);
+    expect(after.items.filter((i) => i.origin === "chat").length).toBeGreaterThan(0);
+    expect(out.reply).toMatch(/of open floor reachable from the door \(now /);
+  });
+});
+
+describe("dismissed warnings", () => {
+  const dismissed = [{ key: "unreachable|i9|", fingerprint: "abc", at: "2026-11-26T10:00:00.000Z" }];
+
+  it("chat-made layouts keep the room's dismissed list", async () => {
+    const turns: [string, unknown][] = [
+      ["turn the desk around", { command: "rotate", item: "i3", degrees: 180 }],
+      ["move the desk under the window", { command: "move", item: "i3", to: { target: "win0", relation: "under" } }],
+      ["get rid of the desk", { command: "remove", item: "i3" }],
+      ["give me more walking space", { command: "suggest_layout", goal: "more walking space" }],
+    ];
+    for (const [message, cmd] of turns) {
+      const { out } = await chat({ ...bedroom(), dismissed }, message, [say(cmd)]);
+      expect(changed(out).dismissed).toEqual(dismissed);
+    }
+  });
+
+  it("a dismissal never lets the assistant create a problem: the checks stay strict", async () => {
+    const room = bedroom();
+    // Pre-dismiss the exact overlaps the 90° turn would cause.
+    const bed = room.items.find((i) => i.id === "i0")!;
+    const turned = { ...room, items: room.items.map((i) => (i.id === "i0" ? { ...i, angle: normalizeAngle(bed.angle + Math.PI / 2) } : i)) };
+    const p = roomProblems(turned).i0!.filter((x) => x.code === "overlap");
+    expect(p.length).toBeGreaterThan(0);
+    const withD = withDismissals(room, p.map((target) => ({ itemId: "i0", target })));
+    const { out } = await chat(withD, "rotate the bed 90 degrees", [say({ command: "rotate", item: "i0", degrees: 90 })]);
+    expect(out.kind).toBe("refused");
+  });
+});
+
+describe("references", () => {
+  it("ambiguous 'move the chair' with two chairs asks which one", async () => {
+    const room = bedroom();
+    room.items.push(extra("i9", "Armchair", "chair", [0.6, 1.4], [0.7, 0.7, 0.9]));
+    const { out } = await chat(room, "move the chair under the window", [say({ command: "move", item: "chair", to: { target: "win0", relation: "under" } })]);
+    expect(out).toEqual({ kind: "clarify", reply: "Which one do you mean: Desk chair or Armchair?" });
+  });
+
+  it("unknown items and targets ask, naming the options", async () => {
+    const room = bedroom();
+    const a = await chat(room, "move the piano", [say({ command: "move", item: "piano", to: { target: "win0", relation: "under" } })]);
+    expect(a.out.kind).toBe("clarify");
+    expect(a.out.reply).toContain('I couldn\'t find "piano"');
+    expect(a.out.reply).toContain("Bed, Nightstand 1, Nightstand 2, Desk or Desk chair");
+    const b = await chat(room, "move the desk next to the nightstand", [say({ command: "place_near", item: "i3", target: "nightstand", side: null })]);
+    expect(b.out).toEqual({ kind: "clarify", reply: "Where exactly: Nightstand 1 or Nightstand 2?" });
+  });
+
+  it("resolveRef prefers exact IDs and names", () => {
+    const room = bedroom();
+    expect(resolveRef(room, "i2", ["item"])).toEqual({ ok: true, kind: "item", id: "i2" });
+    expect(resolveRef(room, "the desk", ["item"])).toEqual({ ok: true, kind: "item", id: "i3" });
+    expect(resolveRef(room, "Desk chair", ["item"])).toEqual({ ok: true, kind: "item", id: "i4" });
+    expect(resolveRef(room, "window", ["item", "door", "window", "wall"])).toEqual({ ok: true, kind: "window", id: "win0" });
+    expect(resolveRef(room, "wall", ["wall"])).toMatchObject({ ok: false, reason: "ambiguous" });
+  });
+});
+
+describe("find_spot answers come from findSpots", () => {
+  it("'will a 180 x 90 x 85 cm sofa fit?' returns exactly findSpots' candidates", async () => {
+    const room = fixtureRoom("l-shape-office");
+    const { out } = await chat(room, "will a 180 x 90 x 85 cm sofa fit?", [say({ command: "find_spot", size: "180 x 90 x 85 cm", name: "sofa" })]);
+    const fit = findSpots(room, { width: 1.8, depth: 0.9, height: 0.85 });
+    expect(out.kind).toBe("answer");
+    if (out.kind !== "answer") return;
+    expect(out.candidates).toEqual(fit.spots.map((s) => ({ center: s.center, angle: s.angle, size: s.size })));
+    expect(fit.spots.length).toBeGreaterThan(0);
+    expect(out.reply).toMatch(new RegExp(`^Yes, a sofa \\(180 × 90 × 85 cm\\) fits in ${fit.spots.length} spots?\\. The best is `));
+  });
+
+  it("numbers come from the user's text, not the model's", async () => {
+    const room = bedroom();
+    const { out } = await chat(room, "is there room for a 6 ft by 3 ft rug?", [say({ command: "find_spot", size: "2 x 1 m", name: "rug" })], "ft");
+    const fit = findSpots(room, { width: 6 * 0.3048, depth: 3 * 0.3048, height: 0.75 });
+    expect(out.kind === "answer" && out.candidates).toEqual(fit.spots.map((s) => ({ center: s.center, angle: s.angle, size: s.size })));
+    expect(out.reply).toContain("I assumed it's 2′ 6″ tall.");
+  });
+
+  it("an oversized item gets an answer naming the failed check", async () => {
+    const room = bedroom();
+    const { out } = await chat(room, "would a 3.9 x 3.5 x 1 m platform fit?", [say({ command: "find_spot", size: "3.9 x 3.5 x 1 m", name: "platform" })]);
+    const fit = findSpots(room, { width: 3.9, depth: 3.5, height: 1 }, { units: "cm" });
+    expect(fit.spots).toEqual([]);
+    expect(out).toMatchObject({ kind: "answer", candidates: [] });
+    expect(out.reply).toMatch(/^No, a platform \(390 × 350 × 100 cm\) doesn't fit: /);
+    expect(out.reply).toContain(fit.failed[0]!.message);
+    expect(fit.failed[0]!.check).toBe("room");
+  });
+
+  it("absurd or missing sizes ask again", async () => {
+    const room = bedroom();
+    const a = await chat(room, "will a 900 x 90 x 85 cm sofa fit?", [say({ command: "find_spot", size: "900 x 90 x 85 cm", name: "sofa" })]);
+    expect(a.out.kind).toBe("clarify");
+    expect(a.out.reply).toContain("doesn't look right");
+    const b = await chat(room, "will a sofa fit?", [say({ command: "find_spot", size: "sofa", name: "sofa" })]);
+    expect(b.out.kind).toBe("clarify");
+    expect(b.out.reply).toContain("What size is it?");
+  });
+
+  it("a fit question the model tried to answer itself still goes through findSpots", async () => {
+    const room = fixtureRoom("l-shape-office");
+    const { out } = await chat(room, "can I fit a 180 x 90 x 85 cm sofa?", [say({ command: "answer", text: "Yes, easily!" })]);
+    expect(out.kind).toBe("answer");
+    expect(out.reply).not.toContain("easily");
+    expect(out.kind === "answer" && out.candidates).toEqual(
+      findSpots(room, { width: 1.8, depth: 0.9, height: 0.85 }).spots.map((s) => ({ center: s.center, angle: s.angle, size: s.size })),
+    );
+  });
+
+  it("extractSize parses typed sizes in free text", () => {
+    expect(extractSize("will a 180 x 90 x 85 cm sofa fit?", "cm")).toEqual([1.8, 0.9, 0.85]);
+    expect(extractSize("6 ft by 3 ft", "ft")).toEqual([6 * 0.3048, 3 * 0.3048]);
+    expect(extractSize(`a 6' 2" × 3' bed`, "ft")).toEqual([6 * 0.3048 + 2 * 0.0254, 3 * 0.3048]);
+    expect(extractSize("move the desk", "cm")).toBeNull();
+  });
+});
+
+describe("model output handling", () => {
+  it("invalid JSON is retried once with the error, then succeeds", async () => {
+    const room = bedroom();
+    const { out, ai } = await chat(room, "remove the desk", ["Sure! I'll remove it.", say({ command: "remove", item: "i3" })]);
+    expect(out.kind).toBe("preview");
+    expect(ai.calls).toHaveLength(2);
+    const retry = ai.calls[1]!.messages;
+    expect(retry[retry.length - 2]).toEqual({ role: "assistant", text: "Sure! I'll remove it." });
+    expect(retry[retry.length - 1]!.text).toContain("The reply was not a JSON object.");
+  });
+
+  it("invalid twice → polite clarify", async () => {
+    const { out, ai } = await chat(bedroom(), "do the thing", [say({ command: "teleport", item: "i3" }), "{not json"]);
+    expect(out.kind).toBe("clarify");
+    expect(out.reply).toMatch(/^Sorry, I didn't catch that/);
+    expect(ai.calls).toHaveLength(2);
+    expect(ai.calls[1]!.messages.at(-1)!.text).toContain("didn't match a command");
+  });
+
+  it("parseCommand tolerates code fences", () => {
+    expect(parseCommand('```json\n{"command":"remove","item":"i1"}\n```')).toEqual({ ok: true, command: { command: "remove", item: "i1" } });
+    expect(parseCommand('{"command":"move","item":"i1","to":{"target":"w1","relation":"next_to"}}')).toMatchObject({ ok: true });
+    expect(parseCommand('{"command":"rotate","item":"i1","degrees":"lots"}').ok).toBe(false);
+  });
+
+  it("the model's clarify question is passed through", async () => {
+    const { out } = await chat(bedroom(), "move it", [say({ command: "clarify", question: "Which item should I move?" })]);
+    expect(out).toEqual({ kind: "clarify", reply: "Which item should I move?" });
+  });
+});
+
+describe("providers", () => {
+  const base = { vertexProject: "p", groqApiKey: "k", getAccessToken: async () => "t" };
+
+  it("Gemini throws → the Groq reply drives the command", async () => {
+    const room = bedroom();
+    const fetch = (async (input: string | URL | Request) => {
+      if (String(input).includes("aiplatform")) throw new TypeError("fetch failed");
+      return new Response(JSON.stringify({ choices: [{ message: { content: say({ command: "remove", item: "i3" }) } }] }), { status: 200 });
+    }) as typeof globalThis.fetch;
+    const out = await runChat({ room, message: "remove the desk", history: [], ai: createAiClient({ ...base, fetch }), units: "cm" });
+    expect(out.kind).toBe("preview");
+  });
+
+  it("both providers down → AiUnavailableError", async () => {
+    const fetch = (async () => new Response("down", { status: 503 })) as typeof globalThis.fetch;
+    await expect(runChat({ room: bedroom(), message: "remove the desk", history: [], ai: createAiClient({ ...base, fetch }), units: "cm" })).rejects.toBeInstanceOf(
+      AiUnavailableError,
+    );
+  });
+});
+
+describe("l-shaped office", () => {
+  it("'move the chair' with Chair 1 and Chair 2 asks which one", async () => {
+    const { out } = await chat(fixtureRoom("l-shape-office"), "move the chair", [say({ command: "move", item: "the chair", to: { target: "w2", relation: "against" } })]);
+    expect(out).toEqual({ kind: "clarify", reply: "Which one do you mean: Chair 1 or Chair 2?" });
+  });
+
+  it("descriptions carry footprints for every item", () => {
+    const room = fixtureRoom("l-shape-office");
+    const text = describeRoom(roomContext(room), "cm");
+    for (const it of room.items) expect(text).toContain(`- ${it.id}: "${it.name}"`);
+    expect(footprint(room.items[0]!).width).toBe(room.items[0]!.size[0]);
+  });
+});

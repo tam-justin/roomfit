@@ -1,0 +1,30 @@
+{
+  "name": "@roomfit/adapters",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./ai": "./src/ai/index.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-lambda": "^3.1179.0",
+    "@aws-sdk/client-s3": "^3.1178.0",
+    "@aws-sdk/client-secrets-manager": "^3.1179.0",
+    "@aws-sdk/client-sfn": "^3.1179.0",
+    "@aws-sdk/client-sqs": "^3.1179.0",
+    "@aws-sdk/rds-signer": "^3.1179.0",
+    "@aws-sdk/s3-presigned-post": "^3.1178.0",
+    "@aws-sdk/s3-request-presigner": "^3.1178.0",
+    "@roomfit/schema": "*",
+    "google-auth-library": "^10.9.1",
+    "jose": "^6.2.18",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1"
+  }
+}

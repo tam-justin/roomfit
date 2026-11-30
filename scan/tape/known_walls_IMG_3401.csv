@@ -1,0 +1,9 @@
+wall,measured_in,note,ref_mid_x,ref_mid_y,ref_axis,ref_len_in
+W1,121,approx tape,0.40,1.17,y,124
+W3,174,approx tape,2.60,5.34,y,205
+W4,121,approx tape,0.80,7.94,x,142
+W6,133,approx tape,-2.76,7.34,x,139
+W7,105,approx tape,-4.52,5.79,y,122
+W8,92,approx tape,-3.16,4.24,x,107
+W10,55,mirror wall (floor-to-ceiling mirror),-1.20,2.29,x,47
+W11,99,approx tape,-0.60,0.94,y,106

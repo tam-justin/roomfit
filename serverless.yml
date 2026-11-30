@@ -1,0 +1,668 @@
+# Roomfit backend: every Lambda, the API Gateway REST API, the jobs queue and the scan state machine.
+# One function per export of apps/api/src/lambda.ts; one http event per row of ROUTES in apps/api/src/routes.ts
+# (localOnly rows only in the `local` stage). See plans/3-aws-deployment-plan.md ("Serverless Framework setup")
+# and plans/5-local-testing-serverless-offline.md.
+#
+#   Local check of this file:  npm run offline        (stage `local`, serverless-offline on 127.0.0.1:8787)
+#   Deploy (never from CI):     serverless deploy --stage prod   (the default stage is `local`)
+#
+# Everything that differs between the laptop and AWS comes from `params`. The `local` stage reads only
+# ${env:...} values, so it never reaches AWS. Serverless v4 loads `.env.<stage>` by itself, so stage `local`
+# reads `.env.local` (variables already set in the shell win, even when empty).
+service: roomfit
+frameworkVersion: "4"
+
+plugins:
+  - serverless-step-functions
+  - serverless-offline
+
+params:
+  local:
+    # Never used offline (no IAM, no deploy); only here so the shared settings resolve without AWS calls.
+    labRoleArn: arn:aws:iam::000000000000:role/LabRole
+    runtime: local
+    databaseUrl: ${env:DATABASE_URL, 'postgres://roomfit:roomfit@localhost:5433/roomfit'}
+    migrateDatabaseUrl: ${env:DATABASE_URL, 'postgres://roomfit:roomfit@localhost:5433/roomfit'}
+    # Locally every function talks to Postgres directly (RUNTIME=local; PLACEMENT is ignored).
+    outsideDatabaseUrl: ${env:DATABASE_URL, 'postgres://roomfit:roomfit@localhost:5433/roomfit'}
+    dbFunctionName: ""
+    dbProbeFunctionName: ""
+    # The Lambda runtime's CA bundle (includes the RDS CAs); unset offline.
+    nodeExtraCaCerts: ""
+    s3Endpoint: ${env:S3_ENDPOINT, 'http://localhost:9000'}
+    s3AccessKey: ${env:S3_ACCESS_KEY, 'roomfit'}
+    s3SecretKey: ${env:S3_SECRET_KEY, 'roomfit-secret'}
+    s3Bucket: ${env:S3_BUCKET, 'roomfit-data'}
+    webOrigin: ${env:WEB_ORIGIN, 'http://localhost:5173'}
+    turnstileSecret: ${env:TURNSTILE_SECRET, ''}
+    turnstileHostname: ${env:TURNSTILE_EXPECTED_HOSTNAME, 'localhost'}
+    devAuthSecret: ${env:DEV_AUTH_SECRET, ''}
+    adminEmails: ${env:ADMIN_EMAILS, ''}
+    modalScanUrl: ${env:MODAL_SCAN_URL, ''}
+    modalScanKey: ${env:MODAL_SCAN_KEY, ''}
+    modalBin: ${env:MODAL_BIN, ''}
+    modalVolume: ${env:MODAL_VOLUME, ''}
+    scanResultsDir: ${env:SCAN_RESULTS_DIR, ''}
+    vertexProject: ${env:VERTEX_PROJECT, ''}
+    vertexLocation: ${env:VERTEX_LOCATION, ''}
+    geminiModel: ${env:GEMINI_MODEL, ''}
+    groqApiKey: ${env:GROQ_API_KEY, ''}
+    groqModel: ${env:GROQ_MODEL, ''}
+    productHostAllowlist: ${env:PRODUCT_HOST_ALLOWLIST, ''} # empty: the app's default list
+    adminScanAllowance: ${env:ADMIN_SCAN_ALLOWANCE, '10'}
+    globalDailyScanCap: ${env:GLOBAL_DAILY_SCAN_CAP, '30'}
+    # Unused offline (no Cognito, no VPC), but every stage defines every param: Serverless resolves the
+    # whole `custom` block, including the other stage's branch.
+    userPoolArn: ""
+    subnetA: ""
+    subnetB: ""
+    lambdaSecurityGroup: ""
+  prod:
+    labRoleArn: arn:aws:iam::${aws:accountId}:role/LabRole
+    runtime: aws
+    # IAM database sign-in (no password anywhere): the app signs an auth token with LabRole and uses it as the
+    # password, over verified TLS (packages/adapters/src/db/connection.ts). `roomfit_app` and `roomfit_migrator`
+    # are database users with `GRANT rds_iam` (runbook, plans/6-deploy-runbook.md); /roomfit/db-host is the RDS endpoint hostname.
+    databaseUrl: postgres://roomfit_app@${ssm:/roomfit/db-host}:5432/roomfit?auth=rds-iam
+    migrateDatabaseUrl: postgres://roomfit_migrator@${ssm:/roomfit/db-host}:5432/roomfit?auth=rds-iam
+    # Outside-VPC functions never get a database URL; they reach the database through the internal db Lambda.
+    outsideDatabaseUrl: ""
+    dbFunctionName: ${self:service}-${sls:stage}-db
+    dbProbeFunctionName: ${self:service}-${sls:stage}-dbProbe
+    nodeExtraCaCerts: /var/runtime/ca-cert.pem
+    s3Endpoint: ""
+    s3AccessKey: ""
+    s3SecretKey: ""
+    # Bucket names are global, so the account ID makes it unique. Set ALLOWED_MEDIA_HOSTS on Modal's
+    # roomfit-scan-key secret to roomfit-data-<account id>.s3.us-east-1.amazonaws.com (scan/README.md).
+    s3Bucket: roomfit-data-${aws:accountId}
+    webOrigin: ${ssm:/roomfit/web-origin}
+    # Provider secrets (Turnstile, Modal key, Groq, Vertex) come from the roomfit/app secret at cold start.
+    turnstileSecret: ""
+    turnstileHostname: ${ssm:/roomfit/site-hostname}
+    devAuthSecret: ""
+    adminEmails: ${ssm:/roomfit/admin-emails}
+    modalScanUrl: ${ssm:/roomfit/modal-scan-url}
+    modalScanKey: ""
+    modalBin: ""
+    modalVolume: ""
+    scanResultsDir: ""
+    vertexProject: ${ssm:/roomfit/vertex-project}
+    vertexLocation: global
+    geminiModel: ${ssm:/roomfit/gemini-model}
+    groqApiKey: ""
+    groqModel: ""
+    productHostAllowlist: www.ikea.com,www.amazon.com
+    adminScanAllowance: "10"
+    globalDailyScanCap: "30"
+    userPoolArn: ${ssm:/roomfit/user-pool-arn}
+    subnetA: ${ssm:/roomfit/private-subnet-a}
+    subnetB: ${ssm:/roomfit/private-subnet-b}
+    lambdaSecurityGroup: ${ssm:/roomfit/lambda-sg}
+
+custom:
+  # Inside-VPC functions (HANDLER_PLACEMENT = vpc, plus db, dbProbe, scanSave, scanFail, migrate). Empty offline.
+  vpcByStage:
+    local: { subnetIds: [], securityGroupIds: [] }
+    prod:
+      subnetIds:
+        - ${param:subnetA}
+        - ${param:subnetB}
+      securityGroupIds:
+        - ${param:lambdaSecurityGroup}
+  vpc: ${self:custom.vpcByStage.${sls:stage}}
+  # Inside-VPC functions: the database URL (IAM sign-in, no password) and PLACEMENT=vpc always travel together.
+  # The runtime refuses to start when they don't match (packages/adapters/src/config.ts).
+  dbEnv:
+    DATABASE_URL: ${param:databaseUrl}
+    PLACEMENT: vpc
+    NODE_EXTRA_CA_CERTS: ${param:nodeExtraCaCerts}
+
+  # Every non-public route. On AWS: Cognito by user pool ARN (no helper Lambda). Offline: serverless-offline
+  # can't check Cognito tokens, so the local-only `offlineAuthorizer` runs the dev-token check that
+  # apps/api/src/local/gateway.ts runs for `npm run dev`, and puts the claims at requestContext.authorizer.claims.
+  authorizerByStage:
+    local:
+      name: offlineAuthorizer
+      type: request
+      identitySource: method.request.header.Authorization
+      resultTtlInSeconds: 0
+    prod:
+      type: COGNITO_USER_POOLS
+      arn: ${param:userPoolArn}
+  authorizer: ${self:custom.authorizerByStage.${sls:stage}}
+
+  # Preflight: the same exact-origin allowlist and headers as corsHeaders() in apps/api/src/http.ts.
+  cors:
+    origin: ${param:webOrigin}
+    headers: [authorization, content-type, idempotency-key]
+    maxAge: 600
+
+  # Functions that exist only in one stage. `local`: the dev sign-in route and the offline authorizer.
+  stageFunctions:
+    local:
+      devLogin:
+        handler: apps/api/src/local/offline.devLogin
+        events:
+          - http: { method: post, path: auth/dev-login, cors: "${self:custom.cors}" }
+      offlineAuthorizer:
+        handler: apps/api/src/local/offline.authorizer
+    prod: {}
+
+  serverless-offline:
+    host: 127.0.0.1
+    httpPort: ${env:OFFLINE_PORT, 8787}
+    lambdaPort: ${env:OFFLINE_LAMBDA_PORT, 3002}
+    noPrependStageInUrl: true
+    # The in-process workflow and job runner live in the function's worker; keep idle workers (and the
+    # background promises in them) alive for an hour instead of the default 60 s.
+    terminateIdleLambdaTime: 3600
+
+provider:
+  name: aws
+  runtime: nodejs24.x
+  region: us-east-1
+  # Default `local`: without --stage nothing resolves prod's ${ssm:...} values, and a deploy fails on the fake role.
+  stage: ${opt:stage, 'local'}
+  timeout: 28 # API Gateway REST waits at most 29 s
+  memorySize: 512
+  iam:
+    role: ${param:labRoleArn}
+  tags:
+    project: roomfit
+  stackTags:
+    project: roomfit
+  apiGateway:
+    shouldStartNameWithService: true
+  environment:
+    RUNTIME: ${param:runtime}
+    # Outside the VPC by default; inside-VPC functions override both with `dbEnv`.
+    PLACEMENT: outside
+    DATABASE_URL: ${param:outsideDatabaseUrl}
+    # The internal db Lambda that outside-VPC functions invoke for every database call.
+    DB_FUNCTION_NAME: ${param:dbFunctionName}
+    # Pings only (scheduled jobs, GET /status), so expected failures while RDS is stopped stay out of db's errors.
+    DB_PROBE_FUNCTION_NAME: ${param:dbProbeFunctionName}
+    DB_POOL_MAX: "1"
+    S3_ENDPOINT: ${param:s3Endpoint}
+    S3_REGION: us-east-1
+    S3_ACCESS_KEY: ${param:s3AccessKey}
+    S3_SECRET_KEY: ${param:s3SecretKey}
+    S3_BUCKET: ${param:s3Bucket}
+    WEB_ORIGIN: ${param:webOrigin}
+    TURNSTILE_SECRET: ${param:turnstileSecret}
+    TURNSTILE_EXPECTED_HOSTNAME: ${param:turnstileHostname}
+    DEV_AUTH_SECRET: ${param:devAuthSecret}
+    ADMIN_EMAILS: ${param:adminEmails}
+    MODAL_SCAN_URL: ${param:modalScanUrl}
+    MODAL_SCAN_KEY: ${param:modalScanKey}
+    MODAL_BIN: ${param:modalBin}
+    MODAL_VOLUME: ${param:modalVolume}
+    SCAN_RESULTS_DIR: ${param:scanResultsDir}
+    VERTEX_PROJECT: ${param:vertexProject}
+    VERTEX_LOCATION: ${param:vertexLocation}
+    GEMINI_MODEL: ${param:geminiModel}
+    GROQ_API_KEY: ${param:groqApiKey}
+    GROQ_MODEL: ${param:groqModel}
+    PRODUCT_HOST_ALLOWLIST: ${param:productHostAllowlist}
+    ADMIN_SCAN_ALLOWANCE: ${param:adminScanAllowance}
+    GLOBAL_DAILY_SCAN_CAP: ${param:globalDailyScanCap}
+
+build:
+  esbuild:
+    bundle: true
+    minify: false
+    sourcemap: true
+    target: node24
+    platform: node
+    format: esm
+    # .mjs so Lambda's Node runtime loads the bundles as ES modules (no package.json "type" in the zip).
+    outExtension:
+      ".js": ".mjs"
+    # pg's optional native binding; @aws-sdk v3 is bundled (the Lambda runtime's copy is not pinned).
+    external:
+      - pg-native
+    # Some bundled dependencies are CommonJS and call require() at run time.
+    banner:
+      js: "import { createRequire as __roomfitCreateRequire } from 'node:module'; const require = __roomfitCreateRequire(import.meta.url);"
+
+package:
+  individually: true
+
+functions:
+  - health:
+      handler: apps/api/src/lambda.health
+      events:
+        - http: { method: get, path: health, cors: "${self:custom.cors}" }
+        - http: { method: get, path: status, cors: "${self:custom.cors}" }
+
+    createRoom:
+      handler: apps/api/src/lambda.createRoom
+      events:
+        - http: { method: post, path: rooms, cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+
+    startScan:
+      handler: apps/api/src/lambda.startScan
+      environment:
+        STATE_MACHINE_ARN: { Ref: ScanStateMachine }
+      events:
+        - http: { method: post, path: "rooms/{id}/scan", cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+
+    # Inside the VPC: every database-only route (one Lambda that routes by path).
+    rooms:
+      handler: apps/api/src/lambda.rooms
+      vpc: ${self:custom.vpc}
+      environment: ${self:custom.dbEnv}
+      events:
+        - http: { method: get, path: me, cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+        - http: { method: put, path: me/units, cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+        - http: { method: get, path: rooms, cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+        - http: { method: get, path: "rooms/{id}", cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+        - http: { method: delete, path: "rooms/{id}", cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+        - http: { method: put, path: "rooms/{id}/layout", cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+        - http: { method: get, path: "rooms/{id}/versions", cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+        - http: { method: get, path: "rooms/{id}/versions/{version}", cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+        - http: { method: post, path: "rooms/{id}/undo", cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+        - http: { method: post, path: "rooms/{id}/fit", cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+        - http: { method: post, path: "rooms/{id}/share", cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+        - http: { method: delete, path: "rooms/{id}/share", cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+        - http: { method: get, path: "rooms/{id}/chat", cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+        - http: { method: get, path: "shared/{code}", cors: "${self:custom.cors}" }
+
+    # chat and product only queue a job and return 202, so the default timeout is enough.
+    chat:
+      handler: apps/api/src/lambda.chat
+      environment:
+        JOBS_QUEUE_URL: { Ref: JobsQueue }
+      events:
+        - http: { method: post, path: "rooms/{id}/chat", cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+        - http: { method: get, path: "rooms/{id}/chat/{turnId}", cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+        - http: { method: post, path: "rooms/{id}/chat/confirm", cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+
+    product:
+      handler: apps/api/src/lambda.product
+      environment:
+        JOBS_QUEUE_URL: { Ref: JobsQueue }
+      events:
+        - http: { method: post, path: "rooms/{id}/product", cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+        - http: { method: get, path: "rooms/{id}/product/{lookupId}", cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+
+    adminFailures:
+      handler: apps/api/src/lambda.adminFailures
+      events:
+        - http: { method: get, path: admin/failures, cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+        - http: { method: post, path: admin/failures, cors: "${self:custom.cors}", authorizer: "${self:custom.authorizer}" }
+
+    # Internal: outside-VPC functions invoke it with { op, args } for every database call (named repository ops only).
+    db:
+      handler: apps/api/src/lambda.db
+      # Above the 15 s statement_timeout (so Postgres cancels a slow op cleanly) and below the callers' 20 s invoke
+      # timeout (so a stuck op still ends as a clean 503 inside their 28 s).
+      timeout: 18
+      vpc: ${self:custom.vpc}
+      environment: ${self:custom.dbEnv}
+
+    # Internal: answers `ping` only (same code as db). The scheduled jobs and GET /status check the database through
+    # it, so their failed pings while RDS is stopped count against dbProbe, which no alarm watches, not db.
+    dbProbe:
+      handler: apps/api/src/lambda.dbProbe
+      # Above the callers' 10 s wait (apps/api/src/dbCheck.ts), so they always see its answer or give up first.
+      timeout: 12
+      vpc: ${self:custom.vpc}
+      environment:
+        DATABASE_URL: ${param:databaseUrl}
+        PLACEMENT: vpc
+        NODE_EXTRA_CA_CERTS: ${param:nodeExtraCaCerts}
+        # Well below the callers' 10 s wait, so a stopped RDS answers DbUnavailableError (cause "unavailable") even cold.
+        DB_CONNECT_TIMEOUT_MS: "2000"
+
+    # Scan workflow steps (invoked by the state machine, not by API Gateway).
+    scanStart:
+      handler: apps/api/src/lambda.scanStart
+      timeout: 60
+    scanCheck:
+      handler: apps/api/src/lambda.scanCheck
+      timeout: 60
+    scanCancel:
+      handler: apps/api/src/lambda.scanCancel
+      timeout: 30
+    scanSave:
+      handler: apps/api/src/lambda.scanSave
+      timeout: 120
+      vpc: ${self:custom.vpc}
+      environment: ${self:custom.dbEnv}
+    scanFail:
+      handler: apps/api/src/lambda.scanFail
+      timeout: 60
+      vpc: ${self:custom.vpc}
+      environment: ${self:custom.dbEnv}
+
+    reconcile:
+      handler: apps/api/src/lambda.reconcile
+      timeout: 120
+      environment:
+        STATE_MACHINE_ARN: { Ref: ScanStateMachine }
+        # Only where the job connects to Postgres itself (local, serverless-offline): below the 10 s database check
+        # (apps/api/src/dbCheck.ts). On AWS the ping goes to dbProbe, which sets its own connect timeout.
+        DB_CONNECT_TIMEOUT_MS: "3000"
+      events:
+        - schedule: rate(5 minutes)
+    sweepReservations:
+      handler: apps/api/src/lambda.sweepReservations
+      timeout: 120
+      environment:
+        # As for reconcile: local and serverless-offline only.
+        DB_CONNECT_TIMEOUT_MS: "3000"
+      events:
+        - schedule: rate(5 minutes)
+
+    # Chat turns and product lookups (SQS roomfit-jobs). Budget ~120 s plus time to save.
+    jobWorker:
+      handler: apps/api/src/lambda.jobWorker
+      timeout: 150
+      events:
+        - sqs:
+            arn: { "Fn::GetAtt": [JobsQueue, Arn] }
+            batchSize: 1
+            maximumConcurrency: 5
+
+    # One-off: applies db/migrations/*.sql (copied into this function's zip) inside the VPC.
+    migrate:
+      handler: apps/api/src/lambda.migrate
+      timeout: 300
+      vpc: ${self:custom.vpc}
+      environment:
+        # Schema owner, not the app user (both sign in with IAM tokens).
+        DATABASE_URL: ${param:migrateDatabaseUrl}
+        PLACEMENT: vpc
+        NODE_EXTRA_CA_CERTS: ${param:nodeExtraCaCerts}
+        MIGRATIONS_DIR: db/migrations
+      package:
+        patterns:
+          - db/migrations/*.sql
+
+  - ${self:custom.stageFunctions.${sls:stage}}
+
+# Scan workflow: one Standard execution per attempt (name = attempt ID, `-r1`… for restarts; see
+# packages/adapters/src/workflow/stepFunctions.ts). Retries match RETRY_POLICY in packages/adapters/src/workflow/types.ts.
+# Input: ScanState plus `phase` (start | check | save | fail), `deadlineAt` (createdAt + 45 min, so a restarted
+# execution keeps the attempt's original polling deadline) and, for phase fail, `error`.
+stepFunctions:
+  validate: true
+  stateMachines:
+    scan:
+      id: ScanStateMachine
+      name: roomfit-scan
+      type: STANDARD
+      role: ${param:labRoleArn}
+      tags:
+        project: roomfit
+      definition:
+        Comment: Roomfit scan attempt
+        # Backstop above the 45 min poll deadline plus the save retries; reconcile restarts a timed-out attempt,
+        # which then fails at PastDeadline.
+        TimeoutSeconds: 7200
+        StartAt: ByPhase
+        States:
+          ByPhase:
+            Type: Choice
+            Choices:
+              - { Variable: $.phase, StringEquals: check, Next: WaitPoll }
+              - { Variable: $.phase, StringEquals: save, Next: SaveResult }
+              - { Variable: $.phase, StringEquals: fail, Next: CancelScan }
+            Default: StartScan
+
+          StartScan:
+            Type: Task
+            Resource: { "Fn::GetAtt": [scanStart, Arn] }
+            ResultPath: $.out
+            Retry:
+              - { ErrorEquals: [States.ALL], IntervalSeconds: 2, BackoffRate: 4, MaxAttempts: 3 }
+            Catch:
+              - { ErrorEquals: [DbUnavailableError], ResultPath: $.caught, Next: DbErrored }
+              - { ErrorEquals: [States.ALL], ResultPath: $.caught, Next: StepErrored }
+            Next: AfterStart
+          AfterStart:
+            Type: Choice
+            Choices:
+              - { Variable: $.out.next, StringEquals: check, Next: WaitPoll }
+              - { Variable: $.out.next, StringEquals: save, Next: SaveResult }
+              - { Variable: $.out.next, StringEquals: fail, Next: TakeError }
+            Default: Done
+
+          WaitPoll:
+            Type: Wait
+            Seconds: 20
+            Next: StampTime
+          StampTime:
+            Type: Pass
+            Parameters:
+              now.$: $$.State.EnteredTime
+            ResultPath: $.clock
+            Next: PastDeadline
+          PastDeadline:
+            Type: Choice
+            Choices:
+              - And:
+                  - { Variable: $.deadlineAt, IsPresent: true }
+                  - { Variable: $.clock.now, TimestampGreaterThanEqualsPath: $.deadlineAt }
+                Next: TimedOut
+            Default: CheckScan
+          CheckScan:
+            Type: Task
+            Resource: { "Fn::GetAtt": [scanCheck, Arn] }
+            ResultPath: $.out
+            Retry:
+              - { ErrorEquals: [States.ALL], IntervalSeconds: 2, BackoffRate: 4, MaxAttempts: 3 }
+            Catch:
+              - { ErrorEquals: [DbUnavailableError], ResultPath: $.caught, Next: DbErrored }
+              - { ErrorEquals: [States.ALL], ResultPath: $.caught, Next: StepErrored }
+            Next: AfterCheck
+          AfterCheck:
+            Type: Choice
+            Choices:
+              - { Variable: $.out.next, StringEquals: wait, Next: WaitPoll }
+              - { Variable: $.out.next, StringEquals: save, Next: SaveResult }
+              - { Variable: $.out.next, StringEquals: start, Next: StartScan }
+              - { Variable: $.out.next, StringEquals: fail, Next: TakeError }
+            Default: Done
+
+          SaveResult:
+            Type: Task
+            Resource: { "Fn::GetAtt": [scanSave, Arn] }
+            ResultPath: $.out
+            Retry:
+              - { ErrorEquals: [States.ALL], IntervalSeconds: 2, BackoffRate: 2, MaxAttempts: 7, MaxDelaySeconds: 300 }
+            Catch:
+              - { ErrorEquals: [DbUnavailableError], ResultPath: $.caught, Next: SaveDbErrored }
+              - { ErrorEquals: [States.ALL], ResultPath: $.caught, Next: SaveErrored }
+            Next: AfterSave
+          AfterSave:
+            Type: Choice
+            Choices:
+              - { Variable: $.out.next, StringEquals: fail, Next: TakeError }
+            Default: Done
+
+          # Failure path: put the error at $.error (with the last scan step the worker reported, as the local
+          # runner does), stop the paid worker job (best effort), record the failure.
+          TakeError:
+            Type: Choice
+            Choices:
+              - { Variable: $.out.error, IsPresent: true, Next: CopyError }
+            Default: StepErrored
+          CopyError:
+            Type: Pass
+            InputPath: $.out.error
+            ResultPath: $.error
+            Next: CancelScan
+          DbErrored:
+            Type: Pass
+            Result: { code: database_unavailable, message: We couldn't save the scan because the database was unavailable, retryable: true }
+            ResultPath: $.error
+            Next: AddStep
+          StepErrored:
+            Type: Pass
+            Result: { code: step_failed, message: The scan failed, retryable: true }
+            ResultPath: $.error
+            Next: AddStep
+          TimedOut:
+            Type: Pass
+            Result: { code: worker_timeout, message: The scan took too long and was stopped, retryable: true }
+            ResultPath: $.error
+            Next: AddStep
+          # A failed save is reported at step `cleanup`, as the local runner does ($.out.step would say `done`).
+          SaveDbErrored:
+            Type: Pass
+            Result: { code: database_unavailable, message: We couldn't save the scan because the database was unavailable, retryable: true, step: cleanup }
+            ResultPath: $.error
+            Next: CancelScan
+          SaveErrored:
+            Type: Pass
+            Result: { code: step_failed, message: The scan failed, retryable: true, step: cleanup }
+            ResultPath: $.error
+            Next: CancelScan
+          AddStep:
+            Type: Choice
+            Choices:
+              - { Variable: $.out.step, IsPresent: true, Next: WithStep }
+            Default: CancelScan
+          WithStep:
+            Type: Pass
+            Parameters:
+              code.$: $.error.code
+              message.$: $.error.message
+              retryable.$: $.error.retryable
+              step.$: $.out.step
+            ResultPath: $.error
+            Next: CancelScan
+          CancelScan:
+            Type: Task
+            Resource: { "Fn::GetAtt": [scanCancel, Arn] }
+            ResultPath: null
+            Retry:
+              - { ErrorEquals: [States.ALL], IntervalSeconds: 2, BackoffRate: 4, MaxAttempts: 3 }
+            Catch:
+              - { ErrorEquals: [States.ALL], ResultPath: null, Next: ScanFail }
+            Next: ScanFail
+          ScanFail:
+            Type: Task
+            Resource: { "Fn::GetAtt": [scanFail, Arn] }
+            ResultPath: null
+            Retry:
+              - { ErrorEquals: [States.ALL], IntervalSeconds: 2, BackoffRate: 2, MaxAttempts: 7, MaxDelaySeconds: 300 }
+            Next: Failed
+          Failed:
+            Type: Fail
+            Error: ScanFailed
+          Done:
+            Type: Succeed
+
+resources:
+  Resources:
+    # API Gateway's own 401/403 replies (the authorizer refused): the app's error shape plus CORS for the site.
+    # serverless-offline ignores these and answers with its own 401 body.
+    Unauthorized:
+      Type: AWS::ApiGateway::GatewayResponse
+      Properties:
+        RestApiId: { Ref: ApiGatewayRestApi }
+        ResponseType: UNAUTHORIZED
+        StatusCode: "401"
+        ResponseParameters:
+          gatewayresponse.header.Access-Control-Allow-Origin: "'${param:webOrigin}'"
+          gatewayresponse.header.Access-Control-Allow-Headers: "'authorization,content-type,idempotency-key'"
+          gatewayresponse.header.Vary: "'Origin'"
+        ResponseTemplates:
+          application/json: '{"error":{"code":"unauthorized","message":"Please sign in to continue.","retryable":false}}'
+    AccessDenied:
+      Type: AWS::ApiGateway::GatewayResponse
+      Properties:
+        RestApiId: { Ref: ApiGatewayRestApi }
+        ResponseType: ACCESS_DENIED
+        StatusCode: "403"
+        ResponseParameters:
+          gatewayresponse.header.Access-Control-Allow-Origin: "'${param:webOrigin}'"
+          gatewayresponse.header.Access-Control-Allow-Headers: "'authorization,content-type,idempotency-key'"
+          gatewayresponse.header.Vary: "'Origin'"
+        ResponseTemplates:
+          application/json: '{"error":{"code":"forbidden","message":"You can''t do that.","retryable":false}}'
+    # Every other gateway-generated reply (throttling, 4XX, 5XX such as an integration timeout): the same error shape
+    # and CORS headers, so the browser shows the app's message instead of a CORS error. WEB_ORIGIN must be a single
+    # origin in prod (it is put into these headers as is).
+    Throttled:
+      Type: AWS::ApiGateway::GatewayResponse
+      Properties:
+        RestApiId: { Ref: ApiGatewayRestApi }
+        ResponseType: THROTTLED
+        StatusCode: "429"
+        ResponseParameters:
+          gatewayresponse.header.Access-Control-Allow-Origin: "'${param:webOrigin}'"
+          gatewayresponse.header.Access-Control-Allow-Headers: "'authorization,content-type,idempotency-key'"
+          gatewayresponse.header.Vary: "'Origin'"
+        ResponseTemplates:
+          application/json: '{"error":{"code":"rate_limited","message":"Too many requests. Wait a moment and try again.","retryable":true}}'
+    Default4xx:
+      Type: AWS::ApiGateway::GatewayResponse
+      Properties:
+        RestApiId: { Ref: ApiGatewayRestApi }
+        ResponseType: DEFAULT_4XX
+        ResponseParameters:
+          gatewayresponse.header.Access-Control-Allow-Origin: "'${param:webOrigin}'"
+          gatewayresponse.header.Access-Control-Allow-Headers: "'authorization,content-type,idempotency-key'"
+          gatewayresponse.header.Vary: "'Origin'"
+        ResponseTemplates:
+          application/json: '{"error":{"code":"bad_request","message":"The request was refused.","retryable":false}}'
+    Default5xx:
+      Type: AWS::ApiGateway::GatewayResponse
+      Properties:
+        RestApiId: { Ref: ApiGatewayRestApi }
+        ResponseType: DEFAULT_5XX
+        ResponseParameters:
+          gatewayresponse.header.Access-Control-Allow-Origin: "'${param:webOrigin}'"
+          gatewayresponse.header.Access-Control-Allow-Headers: "'authorization,content-type,idempotency-key'"
+          gatewayresponse.header.Vary: "'Origin'"
+        ResponseTemplates:
+          application/json: '{"error":{"code":"server_unavailable","message":"Something went wrong on our side. Try again.","retryable":true}}'
+    # Videos, scan results, thumbnails and the failure-switch file. Private; the browser uploads with a pre-signed
+    # POST (CORS below) and Modal reads/writes through pre-signed links.
+    DataBucket:
+      Type: AWS::S3::Bucket
+      DeletionPolicy: Retain
+      Properties:
+        BucketName: ${param:s3Bucket}
+        PublicAccessBlockConfiguration:
+          BlockPublicAcls: true
+          BlockPublicPolicy: true
+          IgnorePublicAcls: true
+          RestrictPublicBuckets: true
+        CorsConfiguration:
+          CorsRules:
+            - AllowedMethods: [POST]
+              AllowedOrigins: ["${param:webOrigin}"]
+              AllowedHeaders: ["*"]
+              ExposedHeaders: [ETag]
+              MaxAge: 600
+        LifecycleConfiguration:
+          Rules:
+            # Videos live at rooms/{roomId}/video.<ext> until the room is deleted; no expiry rules.
+            - Id: abort-incomplete-uploads
+              Status: Enabled
+              AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 }
+        Tags: [{ Key: project, Value: roomfit }]
+    JobsQueue:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: roomfit-jobs
+        VisibilityTimeout: 900
+        MessageRetentionPeriod: 3600
+        RedrivePolicy:
+          deadLetterTargetArn: { "Fn::GetAtt": [JobsFailedQueue, Arn] }
+          # Up to 3 deliveries (e.g. handed back when Lambda concurrency is short). A job claims its database row
+          # before any AI call, so a redelivery never repeats a paid call or applies a change twice.
+          maxReceiveCount: 3
+        Tags: [{ Key: project, Value: roomfit }]
+    JobsFailedQueue:
+      Type: AWS::SQS::Queue
+      Properties:
+        QueueName: roomfit-jobs-failed
+        MessageRetentionPeriod: 86400
+        Tags: [{ Key: project, Value: roomfit }]

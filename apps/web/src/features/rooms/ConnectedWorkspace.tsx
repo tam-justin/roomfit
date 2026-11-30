@@ -1,0 +1,223 @@
+import { useCallback, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import type { Room } from "@roomfit/schema";
+import { LoaderCircle } from "lucide-react";
+import { Button } from "../../components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../components/ui/dialog";
+import { toast } from "../../components/ui/sonner";
+import { api, staleCurrent, toApiUnits } from "../../data/api";
+import type { RoomDetail } from "../../data/types";
+import { useUnits } from "../../lib/preferences";
+import type { Candidate } from "../plan/FloorPlan";
+import { ProductLinkField, type ProductRequest } from "../fit/ProductLinkField";
+import { ChatPanel } from "../workspace/ChatPanel";
+import { RoomWorkspace, SaveHandledError, type WorkspaceHandle } from "../workspace/RoomWorkspace";
+import { HistoryPopover } from "./HistoryPopover";
+import { ShareDialog } from "./ShareDialog";
+import { useRoomChat } from "./useRoomChat";
+
+/** `mine` is the room to store; `from` is the editor room it was made from, when they differ (dismissals pruned on save). */
+type Conflict = { mine: Room; from?: Room; current: { version: number; layout: Room } };
+
+/**
+ * The room workspace wired to the API: saves with `baseVersion` (409 → "changed elsewhere" dialog), version
+ * history with compare/restore/undo, share, product links in "will it fit", and the assistant.
+ * Local undo/redo stays for unsaved edits; the server versions are the saved history.
+ */
+export function ConnectedWorkspace({ detail }: { detail: RoomDetail & { layout: Room; version: number } }) {
+  const roomId = detail.room.id;
+  const qc = useQueryClient();
+  const units = useUnits();
+  const handle = useRef<WorkspaceHandle | null>(null);
+  const [version, setVersionState] = useState(detail.version);
+  const versionRef = useRef(version);
+  const [dirty, setDirty] = useState(false);
+  const [conflict, setConflict] = useState<Conflict | null>(null);
+  const [resolving, setResolving] = useState<"reload" | "keep" | null>(null);
+  const [compare, setCompare] = useState<{ room: Room; label: string; version: number | null } | null>(null);
+  const [candidates, setCandidates] = useState<Candidate[]>([]);
+  /** A product link from the assistant to show in Will it fit (paste box or typed size). */
+  const [productRequest, setProductRequest] = useState<ProductRequest | null>(null);
+  const clearProductRequest = useCallback(() => setProductRequest(null), []);
+
+  const setVersion = useCallback(
+    (v: number, layout: Room) => {
+      versionRef.current = v;
+      setVersionState(v);
+      // Coming back to this page shows what the server now holds; the dashboard thumbnail is out of date.
+      qc.setQueryData<RoomDetail>(["room", roomId], (d) => (d ? { ...d, version: v, layout } : d));
+      void qc.invalidateQueries({ queryKey: ["rooms"] });
+    },
+    [qc, roomId],
+  );
+
+  const onSave = useCallback(
+    async (room: Room, from: Room) => {
+      try {
+        const out = await api.saveLayout(roomId, versionRef.current, room, toApiUnits(units));
+        setVersion(out.version, room);
+      } catch (e) {
+        const current = staleCurrent(e);
+        if (current) {
+          setConflict({ mine: room, from, current });
+          throw new SaveHandledError();
+        }
+        throw e;
+      }
+    },
+    [roomId, units, setVersion],
+  );
+
+  const reload = (current: { version: number; layout: Room }) => {
+    handle.current?.load(current.layout);
+    setVersion(current.version, current.layout);
+    setCompare(null);
+  };
+
+  const resolve = async (choice: "reload" | "keep") => {
+    if (!conflict) return;
+    if (choice === "reload") {
+      reload(conflict.current);
+      setConflict(null);
+      toast("Loaded the latest version");
+      return;
+    }
+    setResolving("keep");
+    try {
+      const out = await api.saveLayout(roomId, conflict.current.version, conflict.mine, toApiUnits(units));
+      handle.current?.markSaved(conflict.mine, conflict.from);
+      setVersion(out.version, conflict.mine);
+      setConflict(null);
+      toast.success("Layout saved");
+    } catch (e) {
+      const current = staleCurrent(e);
+      if (current) setConflict({ ...conflict, current });
+      else toast.error("Couldn't save the layout", { description: e instanceof Error ? e.message : undefined });
+    } finally {
+      setResolving(null);
+    }
+  };
+
+  const onStale = useCallback((current: { version: number; layout: Room }) => {
+    setConflict((c) => c ?? { mine: handle.current?.room() ?? current.layout, current });
+  }, []);
+
+  const chat = useRoomChat({
+    roomId,
+    units,
+    handle,
+    getVersion: () => versionRef.current,
+    onApplied: (v, layout) => {
+      setVersion(v, layout);
+      setCompare(null);
+    },
+    onPreview: (layout) => setCompare(layout ? { room: layout, label: "the suggested change", version: null } : null),
+    onCandidates: setCandidates,
+    onStale,
+    onProductFallback: (req) => {
+      setProductRequest(req);
+      handle.current?.openFit();
+    },
+  });
+
+  const compareVersion = async (v: number | null) => {
+    if (v === null) {
+      setCompare(null);
+      return;
+    }
+    try {
+      const out = await api.getVersion(roomId, v);
+      setCompare({ room: out.layout, label: `version ${v}`, version: v });
+    } catch (e) {
+      toast.error(`Couldn't load version ${v}`, { description: e instanceof Error ? e.message : undefined });
+    }
+  };
+
+  const restore = async (v: number) => {
+    try {
+      const old = await api.getVersion(roomId, v);
+      const out = await api.saveLayout(roomId, versionRef.current, old.layout, toApiUnits(units));
+      handle.current?.load(old.layout);
+      setVersion(out.version, old.layout);
+      setCompare(null);
+      toast.success(`Restored version ${v}`, { description: `Saved as version ${out.version}.` });
+    } catch (e) {
+      const current = staleCurrent(e);
+      if (current) setConflict({ mine: handle.current?.room() ?? current.layout, current });
+      else toast.error("Couldn't restore that version", { description: e instanceof Error ? e.message : undefined });
+    }
+  };
+
+  const undo = async () => {
+    try {
+      const out = await api.undo(roomId, versionRef.current);
+      handle.current?.load(out.layout);
+      setVersion(out.version, out.layout);
+      setCompare(null);
+      toast.success("Went back one version");
+    } catch (e) {
+      const current = staleCurrent(e);
+      if (current) setConflict({ mine: handle.current?.room() ?? current.layout, current });
+      else toast.error("Couldn't undo", { description: e instanceof Error ? e.message : undefined });
+    }
+  };
+
+  return (
+    <>
+      <RoomWorkspace
+        name={detail.room.name}
+        room={detail.layout}
+        backTo={{ href: "/", label: "All rooms" }}
+        handleRef={handle}
+        onSave={onSave}
+        onDirtyChange={setDirty}
+        compareRoom={compare?.room}
+        compareLabel={compare?.label}
+        candidates={candidates}
+        headerActions={
+          <>
+            <HistoryPopover
+              roomId={roomId}
+              version={version}
+              dirty={dirty}
+              comparing={compare?.version ?? null}
+              onCompare={compareVersion}
+              onRestore={restore}
+              onUndo={undo}
+            />
+            <ShareDialog
+              roomId={roomId}
+              initial={{ shareEnabled: detail.room.shareEnabled, shareCode: detail.room.shareCode, shareUrl: detail.room.shareUrl }}
+              onChange={() => void qc.invalidateQueries({ queryKey: ["rooms"] })}
+            />
+          </>
+        }
+        renderFitSizeSource={(fill) => (
+          <ProductLinkField roomId={roomId} units={units} fill={fill} request={productRequest} onRequestHandled={clearProductRequest} />
+        )}
+        renderChat={({ onClose }) => <ChatPanel onClose={onClose} onSend={chat.send} messages={chat.bubbles} busy={chat.busy} notice={chat.notice} />}
+      />
+
+      <Dialog open={conflict !== null} onOpenChange={(o) => !o && resolving === null && setConflict(null)}>
+        <DialogContent hideClose>
+          <DialogHeader>
+            <DialogTitle>This room changed elsewhere</DialogTitle>
+            <DialogDescription>
+              A newer version was saved {conflict ? `(version ${conflict.current.version})` : ""}, maybe in another tab or by the assistant. Load it, or
+              keep your layout and save it on top.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button onClick={() => void resolve("reload")} disabled={resolving !== null}>
+              Load the latest
+            </Button>
+            <Button variant="primary" onClick={() => void resolve("keep")} disabled={resolving !== null}>
+              {resolving === "keep" && <LoaderCircle className="animate-spin" />}
+              Keep mine
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}

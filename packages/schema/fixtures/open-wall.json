@@ -1,0 +1,142 @@
+{
+ "frames_used": 80,
+ "frames_considered": 160,
+ "video_seconds": 41.0,
+ "alignment": {
+  "floor": "synthetic fixture",
+  "wall_turn_degrees": 0.0
+ },
+ "scale": {
+  "factor": 1.0,
+  "method": "synthetic fixture",
+  "status": "from_video",
+  "explanation": "Invented numbers for tests."
+ },
+ "point_cloud": {
+  "ceiling_height_m": 2.46,
+  "room_length_x_m": 3.6,
+  "room_width_y_m": 3.2
+ },
+ "layout": {
+  "walls": [
+   {
+    "id": 0,
+    "a": [
+     0,
+     0,
+     0.03
+    ],
+    "b": [
+     3.6,
+     0,
+     0.03
+    ],
+    "height": 2.44,
+    "thickness": 0.0,
+    "scan_points": 20000,
+    "seen": true,
+    "blur_cm": 6.0,
+    "approximate": false
+   },
+   {
+    "id": 1,
+    "a": [
+     3.6,
+     0,
+     0.03
+    ],
+    "b": [
+     3.6,
+     3.2,
+     0.03
+    ],
+    "height": 2.44,
+    "thickness": 0.0,
+    "scan_points": 20000,
+    "seen": true,
+    "blur_cm": 6.0,
+    "approximate": false
+   },
+   {
+    "id": 2,
+    "a": [
+     3.6,
+     3.2,
+     0.03
+    ],
+    "b": [
+     0,
+     3.2,
+     0.03
+    ],
+    "height": 2.44,
+    "thickness": 0.0,
+    "scan_points": 20000,
+    "seen": true,
+    "blur_cm": 6.0,
+    "approximate": false
+   },
+   {
+    "id": 3,
+    "a": [
+     0,
+     3.2,
+     0.03
+    ],
+    "b": [
+     0.0,
+     0.7,
+     0.03
+    ],
+    "height": 2.44,
+    "thickness": 0.0,
+    "scan_points": 900,
+    "seen": true,
+    "blur_cm": 24.0,
+    "approximate": true
+   }
+  ],
+  "doors": [
+   {
+    "id": 0,
+    "wall_id": 2,
+    "center": [
+     2.8,
+     3.2,
+     1.03
+    ],
+    "width": 0.8,
+    "height": 2.0
+   }
+  ],
+  "windows": [],
+  "boxes": [
+   {
+    "center": [
+     1.8,
+     2.165,
+     0.3
+    ],
+    "angle": 0.0,
+    "size": [
+     1.52,
+     2.03,
+     0.6
+    ],
+    "label": "bed",
+    "frames": 24,
+    "confidence": 0.55,
+    "id": 0,
+    "rules": [
+     "Gemini: keep, high confidence",
+     "snapped to wall(s) W2 (moved 10 cm)"
+    ],
+    "size_source": "standard queen mattress"
+   }
+  ],
+  "walls_before_cleanup": 4,
+  "wall_fit_notes": []
+ },
+ "furniture_method": "synthetic",
+ "furniture_note": null
+}

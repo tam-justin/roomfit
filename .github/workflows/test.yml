@@ -1,0 +1,83 @@
+name: test
+
+# Tests only. Never deploys (the course bans automated deployment platforms; deploy by hand per the AWS plan).
+# No Modal, Gemini, Groq or AWS secrets here, so CI can't spend credit. Real scan data is never used in CI.
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: roomfit
+          POSTGRES_PASSWORD: roomfit
+          POSTGRES_DB: roomfit
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd "pg_isready -U roomfit"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+
+    env:
+      DATABASE_URL: postgres://roomfit:roomfit@localhost:5433/roomfit
+      S3_ENDPOINT: http://localhost:9000
+      S3_REGION: us-east-1
+      S3_ACCESS_KEY: roomfit
+      S3_SECRET_KEY: roomfit-secret
+      S3_BUCKET: roomfit-data
+      WEB_ORIGIN: http://localhost:5173
+      DEV_AUTH_SECRET: ci-only-secret-not-used-anywhere-else-0123456789
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      # Local S3 stand-in (same image and config as docker-compose.yml).
+      - name: Start S3 (SeaweedFS)
+        run: |
+          docker run -d --name s3 -p 9000:9000 \
+            -v "$PWD/docker/seaweed-s3.json:/etc/seaweed/s3.json:ro" \
+            chrislusf/seaweedfs:4.55 server -dir=/data -s3 -s3.port=9000 -s3.config=/etc/seaweed/s3.json -master.volumeSizeLimitMB=1024
+          for i in $(seq 1 60); do curl -s -o /dev/null http://localhost:9000/healthz && break; sleep 1; done
+
+      - run: npm ci
+
+      # `npm run migrate` reads .env.local, which CI doesn't have; the job env above supplies DATABASE_URL instead.
+      # (npm test creates/migrates roomfit_test itself; the e2e test server creates/migrates roomfit_e2e.)
+      - name: Migrate
+        run: npx tsx apps/api/src/local/migrate.ts
+
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+
+      - name: Build web
+        run: npm run build
+
+      # Also downloads Playwright's ffmpeg, which e2e/globalSetup.ts uses to make the synthetic test video.
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      # playwright.config.ts starts the test API (stub scan worker, fake Turnstile, fake AI) on :8788 with its own
+      # database (roomfit_e2e) and bucket (roomfit-e2e), and the Vite dev server on :5180 proxying /api to it.
+      - name: End-to-end
+        run: npm run test:e2e
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
