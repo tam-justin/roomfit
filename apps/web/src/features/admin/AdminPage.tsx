@@ -64,7 +64,9 @@ export function AdminPage() {
   const submit = (e: FormEvent) => {
     e.preventDefault();
     if (!scope) return;
-    change.mutate({ name, scope, on: true, ttlSeconds: Number(minutes) * 60, target: target.trim() || undefined });
+    // Only the handler-crash check knows its route; the other drills ignore (and the API refuses) a target.
+    const routeTarget = name === "lambda_error" ? target.trim() || undefined : undefined;
+    change.mutate({ name, scope, on: true, ttlSeconds: Number(minutes) * 60, target: routeTarget });
   };
 
   return (
@@ -105,12 +107,14 @@ export function AdminPage() {
               <span className="text-sm font-medium">Turns off after</span>
               <Segmented label="Turns off after" value={minutes} onValueChange={setMinutes} options={MINUTES.map((m) => ({ value: m, label: `${m} min` }))} />
             </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor={`${id}-target`} className="text-sm font-medium">
-                Only this route <span className="font-normal text-muted-foreground">(optional)</span>
-              </Label>
-              <Input id={`${id}-target`} placeholder="e.g. PUT /rooms/{id}/layout" value={target} onChange={(e) => setTarget(e.target.value)} className="w-64" />
-            </div>
+            {name === "lambda_error" && (
+              <div className="grid gap-1.5">
+                <Label htmlFor={`${id}-target`} className="text-sm font-medium">
+                  Only this route <span className="font-normal text-muted-foreground">(optional)</span>
+                </Label>
+                <Input id={`${id}-target`} placeholder="e.g. PUT /rooms/{id}/layout" value={target} onChange={(e) => setTarget(e.target.value)} className="w-64" />
+              </div>
+            )}
           </div>
           <Button type="submit" variant="primary" className="justify-self-start" disabled={!scope || change.isPending}>
             {change.isPending && <LoaderCircle className="animate-spin" />}

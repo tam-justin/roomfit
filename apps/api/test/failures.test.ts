@@ -35,6 +35,27 @@ describe("POST /admin/failures", () => {
     expect(off.body.switches).toEqual([]);
   });
 
+  it("a route target is refused for drills other than lambda_error; stored ones can still be listed and cleared", async () => {
+    for (const name of ["modal", "gemini", "database"]) {
+      const r = await set({ name, scope: `user:${userId}`, on: true, target: "PUT /rooms/{id}/layout" });
+      expect(r.status, name).toBe(400);
+      expect(r.body.error.message).toMatch(/handler crash/);
+    }
+    expect((await set({ name: "lambda_error", scope: `user:${userId}`, on: true, target: "PUT /rooms/{id}/layout", ttlSeconds: 60 })).status).toBe(200);
+    // A database switch with a target saved before the check (or by hand) is listed and clears like any other.
+    await t.failures.set({ name: "database", scope: `user:${userId}`, target: "GET /rooms", ttlSeconds: 60 });
+    const listed = await t.call("GET", "/admin/failures", { token: admin });
+    expect(listed.body.switches).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "database", target: "GET /rooms" }),
+        expect.objectContaining({ name: "lambda_error", target: "PUT /rooms/{id}/layout" }),
+      ]),
+    );
+    expect((await set({ name: "database", scope: `user:${userId}`, on: false, target: "GET /rooms" })).status).toBe(200);
+    const off = await set({ name: "lambda_error", scope: `user:${userId}`, on: false, target: "PUT /rooms/{id}/layout" });
+    expect(off.body.switches).toEqual([]);
+  });
+
   it("switches expire on their own", async () => {
     await set({ name: "database", scope: `user:${userId}`, on: true, ttlSeconds: 1 });
     expect((await t.call("GET", "/rooms", { token: user })).status).toBe(503);

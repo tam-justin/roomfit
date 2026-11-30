@@ -77,13 +77,17 @@ test.describe("X1: the admin page", () => {
     expect(switches.filter((s) => s.scope === scope && s.name === "gemini")).toEqual([]);
   });
 
-  test("bad input is refused: no attempt ID for 'One scan', an invalid route or scope", async ({ page, request, consoleErrors }) => {
+  test("bad input is refused: no attempt ID for 'One scan', an invalid route or scope, a route for a drill other than handler crash", async ({ page, request, consoleErrors }) => {
     consoleErrors.expect(/status of 400.*\/api\/admin\/failures\)$/, "POST /admin/failures with an invalid route answers 400");
     await signIn(page, E2E_ADMIN);
     await page.goto("/admin");
     await page.getByRole("radio", { name: "One scan" }).click();
     await expect(page.getByRole("button", { name: "Turn on" })).toBeDisabled();
     await page.getByRole("radio", { name: "Just me" }).click();
+    // The route field is only for the handler crash drill: the other checks don't know their route.
+    await page.getByRole("radio", { name: "Gemini" }).click();
+    await expect(page.getByLabel("Only this route (optional)")).toHaveCount(0);
+    await page.getByRole("radio", { name: "Handler crash" }).click();
     await page.getByLabel("Only this route (optional)").fill("GET /rooms; DROP TABLE");
     await page.getByRole("button", { name: "Turn on" }).click();
     await expect(page.getByText("Couldn't change the switch")).toBeVisible();
@@ -93,6 +97,7 @@ test.describe("X1: the admin page", () => {
       { name: "gemini", scope: "somebody", on: true },
       { name: "power_cut", scope: "all", on: true },
       { name: "gemini", scope: "all", on: true, ttlSeconds: 99_999 },
+      { name: "database", scope: "user:nobody-e2e", on: true, target: "GET /rooms" },
     ]) {
       expect((await apiCall(request, token, "POST", "/admin/failures", body)).status(), JSON.stringify(body)).toBe(400);
     }
