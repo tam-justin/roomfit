@@ -81,6 +81,28 @@ test.describe("E2: keyboard editing (as the shortcut sheet lists it)", () => {
     await expect(items).toHaveCount(n);
   });
 
+  test("a copy of furniture in a corner stays inside the room (Ctrl/⌘+D)", async ({ page, request }) => {
+    // Nightstand 1 tucked into the corner at max x, min y: the usual +x, −y offset would put its copy through a wall.
+    const r = await scannedRoom(request, "e2dupwall", NAME);
+    const layout = structuredClone(r.detail.layout!);
+    const xs = layout.walls.flatMap((w) => [w.a[0], w.b[0]]);
+    const ys = layout.walls.flatMap((w) => [w.a[1], w.b[1]]);
+    const ns = itemNamed(layout, "Nightstand 1");
+    Object.assign(ns, { angle: 0, center: [Math.max(...xs) - ns.size[0] / 2 - 0.05, Math.min(...ys) + ns.size[1] / 2 + 0.05] });
+    await apiOk(request, r.token, "PUT", `/rooms/${r.roomId}/layout`, { baseVersion: 1, layout, units: "ft" });
+    await signIn(page, r.email);
+    await openRoom(page, r.roomId, NAME);
+    await itemShape(page, ns.id).focus();
+    await expect(itemShape(page, ns.id)).not.toHaveAttribute("aria-label", /goes through a wall|outside the room|sticks out/);
+    await page.keyboard.press("ControlOrMeta+d");
+    await expect(page.getByTestId("item")).toHaveCount(layout.items.length + 1);
+    const copy = plan(page).locator('[data-testid="item"][data-selected="true"]');
+    await expect(copy).toHaveAttribute("aria-label", /^Nightstand 3,/);
+    // The live checks run deferred: wait for them (the copy, 30 cm off, overlaps its original), then look.
+    await expect(copy).toHaveAttribute("aria-label", /overlaps Nightstand 1/);
+    await expect(copy).not.toHaveAttribute("aria-label", /goes through a wall|outside the room|sticks out/);
+  });
+
   test("Esc clears the selection, and the arrows then move nothing", async ({ page, request }) => {
     const { detail } = await editorRoom(page, request, "e2esc");
     const desk = itemShape(page, itemNamed(detail.layout!, "Desk").id);
@@ -142,8 +164,9 @@ test.describe("E4: duplicate and delete from the inspector", () => {
     const orig = after.items.find((i) => i.name === "Desk")!;
     const copy = after.items.find((i) => i.name === "Desk 2")!;
     expect(after.items.filter((i) => /^Desk( \d+)?$/.test(i.name))).toHaveLength(2);
+    // 30 cm along both axes; the desk backs onto the y = 0 wall, so the copy goes +y instead of through it.
     expect(copy!.center[0] - orig!.center[0]).toBeCloseTo(0.3, 4);
-    expect(copy!.center[1] - orig!.center[1]).toBeCloseTo(-0.3, 4);
+    expect(copy!.center[1] - orig!.center[1]).toBeCloseTo(0.3, 4);
 
     await inspector(page).getByRole("button", { name: "Delete" }).click();
     await expect(page.getByTestId("item")).toHaveCount(n);

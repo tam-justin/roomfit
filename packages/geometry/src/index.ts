@@ -52,6 +52,8 @@ export {
   type WindowZone,
 } from "./zones.js";
 export {
+  COPY_OFFSET,
+  copyCenter,
   HEADBOARD_GAP,
   isBedHeadboardPair,
   isHeadboardOf,
