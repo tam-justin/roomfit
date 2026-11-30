@@ -338,9 +338,12 @@ test.describe("E10: units", () => {
     consoleErrors.expect(/status of 500.*\/api\/me\/units\)$/, "the test makes PUT /me/units answer 500");
     await editorRoom(page, request, "e10fail");
     await page.route("**/api/me/units", (r) => r.fulfill({ status: 500, contentType: "application/json", body: '{"error":{"code":"internal","message":"boom","retryable":true}}' }));
+    // The refused save is logged by the browser; wait for it, so the test doesn't end before it happens.
+    const logged = page.waitForEvent("console", (m) => /status of 500/.test(m.text()));
     await page.getByRole("radio", { name: "Centimetres" }).click();
     await expect(page.getByTestId("wall-label").first()).toContainText("cm");
     await expect(page.getByRole("radio", { name: "Centimetres" })).toHaveAttribute("data-state", "on");
+    await logged;
   });
 });
 
