@@ -724,6 +724,11 @@ test.describe("editor: when saving or loading goes wrong", () => {
     await page.keyboard.press("ArrowLeft");
     await saveButton(page).click();
     await expect(page).toHaveURL(`/signin?next=${encodeURIComponent(`/rooms/${roomId}`)}`);
+    // The toast says the session ended (not a server error) and offers no "Try again", which can't work signed out.
+    const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Couldn't save the layout" });
+    await expect(toast).toContainText("Your session ended. Sign in again; unsaved changes to a room are kept in this tab.");
+    await expect(toast).not.toContainText("server");
+    await expect(toast.getByRole("button", { name: "Try again" })).toHaveCount(0);
     await page.getByLabel("Email").fill(email);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).toHaveURL(`/rooms/${roomId}`);

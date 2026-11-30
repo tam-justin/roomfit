@@ -50,6 +50,7 @@ import {
   DropdownMenuTrigger,
 } from "../../components/ui/dropdown-menu";
 import { toast } from "../../components/ui/sonner";
+import { isSessionEnded } from "../../data/api";
 import { ThemeMenu } from "../../components/theme-menu";
 import { useMediaQuery, usePreferences } from "../../lib/preferences";
 import { isMac, isTypingTarget, cn } from "../../lib/utils";
@@ -287,7 +288,8 @@ function WorkspaceInner({
         if (err instanceof SaveHandledError) return false;
         toast.error("Couldn't save the layout", {
           description: err instanceof Error ? err.message : "Check your connection and try again.",
-          action: { label: "Try again", onClick: () => void save() },
+          // Signed out: trying again can't work until the user signs in again (the edits are kept for that).
+          action: isSessionEnded(err) ? undefined : { label: "Try again", onClick: () => void save() },
         });
         return false;
       } finally {

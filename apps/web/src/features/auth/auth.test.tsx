@@ -5,7 +5,7 @@ import { apiError, mockApi, renderApp, signIn } from "../../test/api";
 import { fakeIdToken, stubCognito } from "../../test/cognito";
 import { getSession } from "../../lib/session";
 import { browser } from "../../lib/auth";
-import { api } from "../../data/api";
+import { api, ApiRequestError, SESSION_ENDED_MESSAGE } from "../../data/api";
 import { AccountMenu } from "../../components/app-shell";
 import { RequireAuth } from "./RequireAuth";
 import { AuthCallbackPage } from "./AuthCallbackPage";
@@ -38,6 +38,19 @@ describe("auth", () => {
     await expect(api.me()).rejects.toMatchObject({ status: 401 });
     expect(mock.calls[0]!.headers.Authorization).toBe("Bearer test-token");
     await waitFor(() => expect(getSession()).toBeNull());
+  });
+
+  it("a 401 says the session ended, never a server error, and is not retryable", async () => {
+    // API Gateway's authorizer answers 401 with its own body, not Roomfit's error shape.
+    for (const reply of [{ status: 401, body: { message: "Unauthorized" } }, apiError(401, "unauthorized", "Please sign in to continue.", true)]) {
+      signIn();
+      mockApi({ "PUT /rooms/:id/layout": reply });
+      const e = await api.saveLayout("r1", 1, {} as never).catch((err: unknown) => err);
+      expect(e).toBeInstanceOf(ApiRequestError);
+      expect(e).toMatchObject({ status: 401, code: "unauthorized", retryable: false, message: SESSION_ENDED_MESSAGE });
+      expect((e as Error).message).not.toMatch(/server/i);
+      await waitFor(() => expect(getSession()).toBeNull());
+    }
   });
 });
 
