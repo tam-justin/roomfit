@@ -1,7 +1,7 @@
 import type { Item, Room } from "@roomfit/schema";
 import type { Boundary } from "./boundary.js";
 import { activeDismissal, problemKey, type DismissRef, type DismissTarget } from "./dismissals.js";
-import { capFirst, itemRef, itemRefs } from "./names.js";
+import { capFirst, itemRef, itemRefs, uniqueItemRefs } from "./names.js";
 import { roomProblems, toContext, type Problem } from "./problems.js";
 import { walkway, WALKWAY } from "./reach.js";
 import { formatArea, formatLength, type Units } from "./units.js";
@@ -75,7 +75,7 @@ export function checksFor(room: Room | RoomContext, opts: ChecksOptions = {}): C
       else probs[it.id]!.push(p);
     }
   }
-  const nameOf = (id: string) => items.find((i) => i.id === id)?.name ?? id;
+  const itemOf = (id: string) => items.find((i) => i.id === id) ?? { name: id };
   const out: Check[] = [];
   /** Adds the dismissal lists when honouring dismissals. */
   const push = (c: Check, live: DismissRef[], gone: DismissRef[]) => out.push(honour ? { ...c, dismissable: live, dismissed: gone } : c);
@@ -112,7 +112,7 @@ export function checksFor(room: Room | RoomContext, opts: ChecksOptions = {}): C
         id: "doors",
         ok: false,
         level: "bad",
-        message: `${one ? "Door" : "A door"} is blocked by ${itemRefs(sureDoor.map((d) => d.it.name))}`,
+        message: `${one ? "Door" : "A door"} is blocked by ${itemRefs(sureDoor.map((d) => d.it))}`,
         itemIds: [...new Set(sureDoor.map((d) => d.it.id))],
       },
       refsOf(doorProbs, sure),
@@ -124,7 +124,7 @@ export function checksFor(room: Room | RoomContext, opts: ChecksOptions = {}): C
         id: "doors",
         ok: false,
         level: "warn",
-        message: `${one ? "Door" : "A door"} may be blocked by ${itemRefs(doorProbs.map((d) => d.it.name))} (we don't know which way it swings)`,
+        message: `${one ? "Door" : "A door"} may be blocked by ${itemRefs(doorProbs.map((d) => d.it))} (we don't know which way it swings)`,
         itemIds: [...new Set(doorProbs.map((d) => d.it.id))],
       },
       refsOf(doorProbs, sure),
@@ -146,6 +146,8 @@ export function checksFor(room: Room | RoomContext, opts: ChecksOptions = {}): C
   const winFound = items.flatMap((it) => (probs[it.id] ?? []).filter((p) => p.code === "covers_window").map((p) => ({ it, p })));
   const winOff = refsOf(hidden.filter((h) => h.p.code === "covers_window"), sure);
   const winProbs = items.filter((it) => winFound.some((f) => f.it === it));
+  // Named once each, and the verb agrees with the names shown ("the chair covers", "the chair, the desk cover").
+  const winRefs = uniqueItemRefs(winProbs);
   if (!ctx.room.windows.length) push({ id: "windows", ok: true, level: "good", message: "No windows to check", itemIds: [] }, [], winOff);
   else if (winProbs.length)
     push(
@@ -153,7 +155,7 @@ export function checksFor(room: Room | RoomContext, opts: ChecksOptions = {}): C
         id: "windows",
         ok: false,
         level: "warn",
-        message: `${capFirst(itemRefs(winProbs.map((i) => i.name)))} ${winProbs.length > 1 ? "cover" : "covers"} part of a window`,
+        message: `${capFirst(winRefs.join(", "))} ${winRefs.length > 1 ? "cover" : "covers"} part of a window`,
         itemIds: winProbs.map((i) => i.id),
       },
       refsOf(winFound, sure),
@@ -190,7 +192,7 @@ export function checksFor(room: Room | RoomContext, opts: ChecksOptions = {}): C
 
   const reachRef = (id: string): DismissRef => {
     const target: DismissTarget = { code: "unreachable" };
-    return { key: problemKey(id, target), itemId: id, target, message: `You can't reach ${itemRef(nameOf(id))} from the door.`, level: "bad" };
+    return { key: problemKey(id, target), itemId: id, target, message: `You can't reach ${itemRef(itemOf(id))} from the door.`, level: "bad" };
   };
   const unreachable = walk.unreachable.filter((id) => !off(id, { code: "unreachable" }));
   const reachOff = walk.unreachable.filter((id) => !unreachable.includes(id)).map(reachRef);
@@ -200,7 +202,7 @@ export function checksFor(room: Room | RoomContext, opts: ChecksOptions = {}): C
         id: "reach",
         ok: false,
         level: "bad",
-        message: `You can't reach ${itemRefs(unreachable.map(nameOf))} from the door with a ${clearance} walkway`,
+        message: `You can't reach ${itemRefs(unreachable.map(itemOf))} from the door with a ${clearance} walkway`,
         itemIds: unreachable,
       },
       unreachable.map(reachRef),

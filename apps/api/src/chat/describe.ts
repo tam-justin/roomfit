@@ -30,7 +30,7 @@ export function sizeText(size: readonly number[], units: Units): string {
 }
 
 /** "the desk chair", "the TV stand", "Chair 2": an item named as the furniture list shows it (see itemRef). */
-export const the = (item: Pick<Item, "name">) => itemRef(item.name);
+export const the = (item: Pick<Item, "name" | "type">) => itemRef(item);
 
 /** Wall position and room-side normal, the same way doors and windows are framed. */
 export function wallFrame(ctx: RoomContext, wall: Wall): OpeningFrame {

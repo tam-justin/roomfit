@@ -110,7 +110,7 @@ export function itemProblems(room: Room | RoomContext, item: Item, items?: reado
   for (const o of list) {
     if (o === item || o.id === item.id) continue;
     if (rectsOverlap(f, footprint(o), -TOLERANCE) && !isBedHeadboardPair(item, o)) {
-      out.push({ code: "overlap", level: "bad", message: `overlaps ${itemRef(o.name)}`, otherId: o.id });
+      out.push({ code: "overlap", level: "bad", message: `overlaps ${itemRef(o)}`, otherId: o.id });
     }
   }
 

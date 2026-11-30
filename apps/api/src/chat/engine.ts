@@ -1,6 +1,6 @@
 import type { AiClient, AiMessage, AiReply, AiRequest } from "@roomfit/adapters/ai";
 import type { Item, Room } from "@roomfit/schema";
-import { findSpots, formatArea, formatLength, normalizeAngle, roomContext, walkway, type RoomContext, type Units } from "@roomfit/geometry";
+import { findSpots, formatArea, formatLength, lowerStart, normalizeAngle, roomContext, walkway, withArticle, type RoomContext, type Units } from "@roomfit/geometry";
 import { added, finish, issues, placeItem } from "./checks.js";
 import { parseCommand, type ChatCommand, type Relation } from "./commands.js";
 import { itemPlace, nameIds, sizeText, systemPrompt, the } from "./describe.js";
@@ -156,14 +156,6 @@ function findSpotTurn(ctx: RoomContext, cmd: Extract<ChatCommand, { command: "fi
   return fitAnswer(ctx, [width, depth, height], { name: cmd.name, assumedHeight: dims.length === 2 }, units);
 }
 
-/** A sentence-start word lowered to continue a sentence ("Other furniture…" → "other furniture…"); acronyms and names stay. */
-const casualStart = (s: string) => (/^[A-Z][a-z]*(?=\s|$)/.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s);
-/** "a stool", "an armchair", "a TV stand": what the user called the thing, after an article. */
-const aName = (name: string) => {
-  const n = casualStart(name.trim());
-  return `${/^[aeiou]/i.test(n) ? "an" : "a"} ${n}`;
-};
-
 /**
  * The "will it fit" answer for a known size (metres): spots from findSpots only, best first. Used by find_spot and
  * by chat product links once their size is known.
@@ -177,12 +169,12 @@ export function fitAnswer(
   const [width, depth, height] = size;
   const fit = findSpots(ctx, { width, depth, height }, { units });
   const candidates: Candidate[] = fit.spots.map((s) => ({ center: s.center, angle: s.angle, size: s.size }));
-  const what = `${opts.name ? aName(opts.name) : "it"} (${sizeText(size, units)})`;
+  const what = `${opts.name ? withArticle(opts.name) : "it"} (${sizeText(size, units)})`;
   const assumption = opts.assumedHeight ? ` I assumed it's ${formatLength(height, units)} tall.` : "";
   const unsure = fit.uncertain ? ` ${fit.uncertain.replace(/\.$/, "")}.` : "";
   if (!fit.spots.length) {
     // Each reason continues the sentence ("doesn't fit: other furniture is in the way; also, …").
-    const why = fit.failed.length ? fit.failed.slice(0, 2).map((f) => casualStart(f.message)).join("; also, ") : "no place passed the checks";
+    const why = fit.failed.length ? fit.failed.slice(0, 2).map((f) => lowerStart(f.message)).join("; also, ") : "no place passed the checks";
     return { kind: "answer", candidates, reply: `No, ${what} doesn't fit: ${why}.${unsure}${assumption}` };
   }
   const best = fit.spots[0]!;
@@ -191,7 +183,7 @@ export function fitAnswer(
   return {
     kind: "answer",
     candidates,
-    reply: `Yes, ${what} fits in ${n} spot${n === 1 ? "" : "s"}. The best is ${where} (${casualStart(best.notes[0]!)}).${unsure}${assumption}`,
+    reply: `Yes, ${what} fits in ${n} spot${n === 1 ? "" : "s"}. The best is ${where} (${lowerStart(best.notes[0]!)}).${unsure}${assumption}`,
   };
 }
 

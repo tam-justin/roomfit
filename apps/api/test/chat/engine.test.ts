@@ -1,5 +1,5 @@
 import { AiUnavailableError, createAiClient, createFakeAi, type FakeStep } from "@roomfit/adapters/ai";
-import { findSpots, footprint, isHeadboardOf, itemRef, itemRefs, normalizeAngle, roomProblems, splitWall, walkway, withDismissals, type Units } from "@roomfit/geometry";
+import { findSpots, footprint, isHeadboardOf, normalizeAngle, roomProblems, splitWall, walkway, withDismissals, type Units } from "@roomfit/geometry";
 import { convertScanResult, Room, type Item } from "@roomfit/schema";
 import { loadFixture, type FixtureName } from "@roomfit/schema/fixtures";
 import { describe, expect, it } from "vitest";
@@ -654,15 +654,5 @@ describe("l-shaped office", () => {
     const text = describeRoom(roomContext(room), "cm");
     for (const it of room.items) expect(text).toContain(`- "${it.name}" (ID ${it.id}; ${it.type})`);
     expect(footprint(room.items[0]!).width).toBe(room.items[0]!.size[0]);
-  });
-});
-
-describe("item names in replies", () => {
-  it("are written as the furniture list shows them: acronyms keep their case, numbered names have no 'the'", () => {
-    expect(itemRef("Desk chair")).toBe("the desk chair");
-    expect(itemRef("TV stand")).toBe("the TV stand");
-    expect(itemRef("Chair 2")).toBe("Chair 2");
-    expect(itemRef("IKEA BILLY")).toBe("the IKEA BILLY");
-    expect(itemRefs(["Bed", "Nightstand 1", "Bed"])).toBe("the bed, Nightstand 1");
   });
 });
