@@ -38,3 +38,6 @@ scan/results/
 
 # Editor and backup leftovers
 *.bak
+
+# Agent git worktrees
+.claude/worktrees/

@@ -13,6 +13,7 @@ export default tseslint.config(
       "diagrams/**",
       "scan/**",
       ".omc/**",
+      ".claude/**",
       "playwright-report/**",
       "test-results/**",
       "apps/web/public/**",
