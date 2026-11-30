@@ -1,5 +1,5 @@
-import type { Page } from "@playwright/test";
-import { E2E_ADMIN, HUGE_VIDEO_BYTES, HUGE_VIDEO_PATH, LONG_VIDEO_PATH, SHORT_VIDEO_PATH, VIDEO_PATH } from "./env";
+import type { APIRequestContext, BrowserContext, Page } from "@playwright/test";
+import { E2E_ADMIN, E2E_S3, HUGE_VIDEO_BYTES, HUGE_VIDEO_PATH, LONG_VIDEO_PATH, SHORT_VIDEO_PATH, VIDEO_PATH } from "./env";
 import { apiCall, apiGet, deleteAllRooms, devLogin, expect, fakeTurnstile, signIn, startRoomScan, test, tokenOf, uniqueEmail, uploadViaApi, waitForStatus, type Detail } from "./helpers";
 
 /** Fill the upload form up to the video; returns the requests that would create a room. */
@@ -104,11 +104,17 @@ test.describe("U4: one upload makes one room and one scan", () => {
     const detail = await apiGet<Detail>(request, token, `/rooms/${rooms[0]!.id}`);
     expect(detail.scan?.attempt).not.toBeNull();
 
-    // One scan of the daily 3 was used: two more start, and the next is over the limit.
+    // One scan of the daily 3 was used: two more start, and the next is over the limit (refused at the reservation,
+    // before any upload).
     await startRoomScan(request, token, "E2E second scan");
     await startRoomScan(request, token, "E2E third scan");
-    const { roomId } = await uploadViaApi(request, token, "E2E fourth scan");
-    const fourth = await apiCall(request, token, "POST", `/rooms/${roomId}/scan`, { idempotencyKey: `e2e-fourth-${Date.now()}` });
+    const fourth = await apiCall(request, token, "POST", "/rooms", {
+      name: "E2E fourth scan",
+      idempotencyKey: `e2e-fourth-${Date.now()}`,
+      turnstileToken: "e2e-token",
+      contentType: "video/webm",
+      sizeBytes: 1_000_000,
+    });
     expect(fourth.status()).toBe(429);
     expect(((await fourth.json()) as { error: { code: string } }).error.code).toBe("scan_quota");
   });
@@ -136,29 +142,69 @@ test.describe("U4: one upload makes one room and one scan", () => {
 });
 
 test.describe("U5: the daily scan limit", () => {
-  test("a normal user's 4th scan of the day is refused with a clear message", async ({ page, context, request, consoleErrors }) => {
-    consoleErrors.expect(/status of 429.*\/api\/rooms\/[^/]+\/scan\)$/, "the 4th POST /rooms/{id}/scan answers 429 (scan quota), which Chrome logs");
-    const email = uniqueEmail("u5");
+  /** A fresh account with `scansUsed` of today's 3 scans used, on a filled-in upload page; records every request to storage. */
+  async function readyToUpload(page: Page, context: BrowserContext, request: APIRequestContext, tag: string, scansUsed: number) {
+    const email = uniqueEmail(tag);
     const token = await devLogin(request, email);
-    for (let i = 1; i <= 3; i++) await startRoomScan(request, token, `E2E scan ${i}`);
+    for (let i = 1; i <= scansUsed; i++) await startRoomScan(request, token, `E2E scan ${i}`);
     const me = await apiGet<{ limits: { dailyScans: number } }>(request, token, "/me");
     expect(me.limits.dailyScans).toBe(3);
-
+    const storageRequests: string[] = [];
+    page.on("request", (r) => {
+      if (r.url().startsWith(E2E_S3.endpoint)) storageRequests.push(`${r.method()} ${r.url()}`);
+    });
     await fakeTurnstile(context);
     await signIn(page, email);
     await page.goto("/rooms/new");
     await page.getByLabel("Room name").fill("E2E scan 4");
     await page.locator('input[type="file"]').setInputFiles(VIDEO_PATH);
     await expect(page.getByTestId("turnstile")).toHaveText("Human check passed");
-    await page.getByRole("button", { name: "Upload and scan" }).click();
+    return { token, storageRequests };
+  }
 
+  async function refusedForToday(page: Page) {
     const problem = page.getByRole("alert").filter({ hasText: "Today's scans are used up" });
     await expect(problem).toContainText("You've used today's 3 scans. Try again tomorrow (UTC).");
     await expect(page).toHaveURL(/\/rooms\/new$/);
     // Not offered as a retry: the limit holds until tomorrow.
     await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
+  }
+
+  test("with today's 3 scans used, Upload and scan is refused before the upload: no bytes go to storage, no room is made", async ({ page, context, request, consoleErrors }) => {
+    consoleErrors.expect(/status of 429.*\/api\/rooms\)$/, "POST /rooms answers 429 (scan quota) before the upload, which Chrome logs");
+    const { token, storageRequests } = await readyToUpload(page, context, request, "u5pre", 3);
+    const reserve = page.waitForResponse((r) => r.request().method() === "POST" && /\/api\/rooms$/.test(r.url()));
+    await page.getByRole("button", { name: "Upload and scan" }).click();
+    const res = await reserve;
+    expect(res.status()).toBe(429);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe("scan_quota");
+    await refusedForToday(page);
+    expect(storageRequests).toEqual([]);
+    const { rooms } = await apiGet<{ rooms: { status: string }[] }>(request, token, "/rooms");
+    expect(rooms).toHaveLength(3);
+    expect(rooms.filter((r) => r.status === "uploading")).toEqual([]);
+  });
+
+  test("the limit reached between the check and the scan start (429 at scan): the message shows and the reserved room is deleted", async ({ page, context, request, consoleErrors }) => {
+    consoleErrors.expect(/status of 429.*\/api\/rooms\/[^/]+\/scan\)$/, "the stubbed POST /rooms/{id}/scan answers 429, which Chrome logs");
+    // Two scans used, so the precheck passes; another tab uses the third while this one uploads (the stub).
+    const { token, storageRequests } = await readyToUpload(page, context, request, "u5race", 2);
+    await page.route("**/api/rooms/*/scan", (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({ status: 429, contentType: "application/json", body: JSON.stringify({ error: { code: "scan_quota", message: "You've used today's 3 scans. Try again tomorrow (UTC).", retryable: false } }) })
+        : route.fallback(),
+    );
+    const deleted = page.waitForResponse((r) => r.request().method() === "DELETE" && /\/api\/rooms\/[^/]+$/.test(r.url()));
+    await page.getByRole("button", { name: "Upload and scan" }).click();
+    await refusedForToday(page);
+    // The video did go up (the precheck passed), then the reservation room was removed.
+    expect(storageRequests.some((r) => r.startsWith("POST "))).toBe(true);
+    expect((await deleted).status()).toBe(204);
     const { rooms } = await apiGet<{ rooms: { name: string; status: string }[] }>(request, token, "/rooms");
-    expect(rooms.filter((r) => r.status !== "uploading")).toHaveLength(3);
+    expect(rooms.map((r) => r.name)).not.toContain("E2E scan 4");
+    await page.goto("/");
+    await expect(page.getByTestId("room-card")).toHaveCount(2);
+    await expect(page.getByText("Waiting for video")).toHaveCount(0);
   });
 
   test("the admin allowance lets the admin scan more than 3 times a day", async ({ request }) => {
