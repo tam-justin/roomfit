@@ -165,7 +165,7 @@ function RoomCard({ room }: { room: RoomSummary }) {
         <Thumbnail room={room} />
       </div>
       <div className="flex items-start justify-between gap-3 p-4">
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1 basis-24">
           <h2 className="truncate text-base font-semibold">
             <Link to={`/rooms/${room.id}`} className="after:absolute after:inset-0 focus-visible:outline-none group-has-[a:focus-visible]:underline">
               {room.name}
@@ -176,11 +176,12 @@ function RoomCard({ room }: { room: RoomSummary }) {
             {room.shareEnabled && " · Shared"}
           </p>
         </div>
-        <div className="relative z-10 flex items-center gap-1">
+        {/* The badge may shrink (a long scan step on a phone): its text truncates rather than pushing the card wider. */}
+        <div className="relative z-10 flex min-w-0 shrink items-center gap-1">
           {room.status !== "ready" && (
-            <Badge tone={status.tone} data-testid="room-status">
-              {busy(room.status) && <LoaderCircle className="size-3 animate-spin" aria-hidden />}
-              {label}
+            <Badge tone={status.tone} data-testid="room-status" title={label} className="min-w-0 max-w-full">
+              {busy(room.status) && <LoaderCircle className="size-3 shrink-0 animate-spin" aria-hidden />}
+              <span className="truncate">{label}</span>
             </Badge>
           )}
           <DeleteRoomButton room={room} />

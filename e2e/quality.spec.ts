@@ -43,9 +43,19 @@ test.describe("Z2: phone width (390×844)", () => {
   test("the rooms list, upload page, editor and shared page fit the width; the editor is view-only", async ({ page, context, request, browser }) => {
     await fakeTurnstile(context);
     const { email, token, roomId } = await scannedRoom(request, "z2", "E2E phone room");
+    // A room still scanning (the stub never finishes M4V scans): its badge names the step, the longest status text.
+    await startRoomScan(request, token, "E2E phone scanning room with a long name", "video/x-m4v");
     await signIn(page, email);
-    await expect(page.getByTestId("room-card")).toHaveCount(1);
+    await expect(page.getByTestId("room-card")).toHaveCount(2);
+    const scanning = page.getByTestId("room-card").filter({ hasText: "E2E phone scanning room" });
+    const badge = scanning.getByTestId("room-status");
+    await expect(badge).toHaveText(/^Scanning · /);
     expect(await noSideScroll(page), "rooms list").toBe(true);
+    // The badge stays inside its card (truncated if it must), and the delete button stays reachable.
+    const card = (await scanning.boundingBox())!;
+    const b = (await badge.boundingBox())!;
+    expect(b.x + b.width, "badge inside the card").toBeLessThanOrEqual(card.x + card.width);
+    await expect(scanning.getByRole("button", { name: /^Delete / })).toBeInViewport();
 
     await page.goto("/rooms/new");
     await expect(page.getByLabel("Room name")).toBeVisible();
