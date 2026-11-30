@@ -63,6 +63,15 @@ const CHAT_REPLIES: Record<string, object> = {
   "turn the nightstand 90 degrees": { command: "rotate", item: "nightstand", degrees: 90 },
   // Clarify: there is no sofa.
   "turn the sofa 90 degrees": { command: "rotate", item: "sofa", degrees: 90 },
+  // C10 names. Applied: the bed's back against the second wall in the outline (wall 2, the window wall).
+  "put the bed against wall 2": { command: "move", item: "bed", to: { target: "wall 2", relation: "against" } },
+  // An answer that uses internal IDs anyway: the reply must show the names users see instead.
+  "where is the door?": { command: "answer", text: "The door d0 is on wall w3, near the corner with w0. The window win0 is on w1, and the desk i3 is against w0." },
+  // Clarify when both nightstands are named "Nightstand" (a test renames them), then the user picks one of the
+  // options and the model passes it back as the item (both are by wall 3, so the options are list positions).
+  "turn the nightstand around": { command: "rotate", item: "nightstand", degrees: 180 },
+  "nightstand (2nd in the furniture list)": { command: "rotate", item: "Nightstand (2nd in the furniture list)", degrees: 180 },
+  "nightstand (3rd in the furniture list)": { command: "rotate", item: "Nightstand (3rd in the furniture list)", degrees: 180 },
   // Applied, but only after SLOW_REPLY_MS (see SLOW_CHAT): lets a test change the room while the turn is running.
   "turn the desk chair 90 degrees, slowly": { command: "rotate", item: "desk chair", degrees: 90 },
 };

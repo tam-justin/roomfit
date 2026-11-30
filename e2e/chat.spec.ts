@@ -392,3 +392,81 @@ test("the chat rate limit answers 429 with a retry time after 20 messages", asyn
   expect(Number(res.headers()["retry-after"])).toBeGreaterThan(0);
   expect(((await res.json()) as { error: { code: string; retryable: boolean } }).error).toMatchObject({ code: "rate_limited", retryable: true });
 });
+
+test.describe("C10: walls, doors, windows and items by the names the app shows", () => {
+  const NAME = "E2E names room";
+  /** Internal IDs ("w1", "d0", "win0", "i3") never reach the user. */
+  const NO_IDS = /\b(w|d|win|i)\d/;
+  async function namesRoom(page: Page, request: Parameters<typeof scannedRoom>[0], tag: string) {
+    const r = await scannedRoom(request, tag, NAME);
+    await signIn(page, r.email);
+    await openRoom(page, r.roomId, NAME);
+    await openAssistant(page);
+    return r;
+  }
+  const assistantTexts = (page: Page) => conversation(page).locator('[data-role="assistant"]').allInnerTexts();
+
+  test("'put the bed against wall 2' puts it against the second wall, and the reply says so by name", async ({ page, request }) => {
+    const r = await scannedRoom(request, "c10wall", NAME);
+    const { token, roomId, detail } = r;
+    // Clear wall 2 (the nightstand and desk chair would be in the bed's way there).
+    const layout = structuredClone(detail.layout!);
+    layout.items = layout.items.filter((i) => i.name !== "Nightstand 2" && i.name !== "Desk chair");
+    await apiOk(request, token, "PUT", `/rooms/${roomId}/layout`, { baseVersion: detail.version, layout, units: "ft" });
+    await signIn(page, r.email);
+    await openRoom(page, roomId, NAME);
+    await openAssistant(page);
+    await sendChat(page, "put the bed against wall 2");
+    const bubble = assistantBubble(page, /^Moved the bed/);
+    await expect(bubble).toHaveAttribute("data-tone", "applied", { timeout: 15_000 });
+    await expect(bubble).toContainText("against wall 2");
+    const after = await apiGet<Detail>(request, token, `/rooms/${roomId}`);
+    const wall2 = detail.layout!.walls[1]!;
+    const bed = after.layout!.items.find((i) => i.name === "Bed")! as NonNullable<Detail["layout"]>["items"][number] & { back_wall_id?: string };
+    expect(bed.back_wall_id).toBe(wall2.id);
+    // Wall 2 runs along x = 3.6 m: the bed's back (half its 2.03 m length behind the centre) is right at it.
+    expect(wall2.a[0]).toBeCloseTo(wall2.b[0], 6);
+    const gap = Math.abs(wall2.a[0] - bed.center[0]) - bed.size[1] / 2;
+    expect(gap).toBeGreaterThanOrEqual(0);
+    expect(gap).toBeLessThan(0.1);
+    for (const t of await assistantTexts(page)) expect(t).not.toMatch(NO_IDS);
+  });
+
+  test("an answer that used internal IDs shows the door, walls, window and desk by name", async ({ page, request }) => {
+    await namesRoom(page, request, "c10ids");
+    await sendChat(page, "where is the door?");
+    const bubble = assistantBubble(page, /^The door is on wall 4/);
+    await expect(bubble).toBeVisible({ timeout: 15_000 });
+    await expect(bubble).toContainText("near the corner with wall 1");
+    await expect(bubble).toContainText("The window is on wall 2");
+    await expect(bubble).toContainText("the desk");
+    for (const t of await assistantTexts(page)) expect(t).not.toMatch(NO_IDS);
+  });
+
+  test("two items with the same name get a 'which one?' question; picking an option moves that one", async ({ page, request }) => {
+    const r = await scannedRoom(request, "c10pick", NAME);
+    // Both nightstands named "Nightstand": the question can only tell them apart by position.
+    const layout = structuredClone(r.detail.layout!);
+    for (const it of layout.items) if (it.type === "nightstand") it.name = "Nightstand";
+    await apiOk(request, r.token, "PUT", `/rooms/${r.roomId}/layout`, { baseVersion: r.detail.version, layout, units: "ft" });
+    const [first, second] = layout.items.filter((i) => i.type === "nightstand");
+    await signIn(page, r.email);
+    await openRoom(page, r.roomId, NAME);
+    await openAssistant(page);
+
+    await sendChat(page, "turn the nightstand around");
+    const question = assistantBubble(page, /^Which one do you mean:/);
+    await expect(question).toHaveAttribute("data-tone", "clarify", { timeout: 15_000 });
+    await expect(question).toContainText("Nightstand (2nd in the furniture list) or Nightstand (3rd in the furniture list)");
+    // The user answers with the second option.
+    await sendChat(page, "Nightstand (3rd in the furniture list)");
+    await expect(assistantBubble(page, /^Turned the nightstand 180°/)).toHaveAttribute("data-tone", "applied", { timeout: 15_000 });
+    const after = (await apiGet<Detail>(request, r.token, `/rooms/${r.roomId}`)).layout!.items;
+    const turned = after.find((i) => i.id === second!.id)!;
+    const kept = after.find((i) => i.id === first!.id)!;
+    expect(Math.cos(turned.angle - second!.angle)).toBeCloseTo(-1, 6);
+    expect(kept.angle).toBe(first!.angle);
+    expect(kept.center).toEqual(first!.center);
+    for (const t of await assistantTexts(page)) expect(t).not.toMatch(NO_IDS);
+  });
+});
