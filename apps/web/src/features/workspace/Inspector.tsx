@@ -59,6 +59,7 @@ export function Inspector({
             room={room}
             units={units}
             dispatch={dispatch}
+            readOnly={readOnly}
             checks={checks}
             dismissed={dismissed}
             onDismiss={canDismiss}
@@ -354,6 +355,7 @@ function RoomPanel({
   room,
   units,
   dispatch,
+  readOnly,
   checks,
   dismissed,
   onDismiss,
@@ -362,6 +364,7 @@ function RoomPanel({
   room: Room;
   units: Units;
   dispatch: (a: EditorAction) => void;
+  readOnly?: boolean;
   checks?: Check[];
   dismissed?: DismissRef[];
   onDismiss?: (refs: DismissRef[]) => void;
@@ -384,11 +387,19 @@ function RoomPanel({
       )}
       <div>
         <h2 className="text-lg font-semibold">Furniture</h2>
-        <p className="text-sm text-muted-foreground">Select an item on the plan or in this list to edit it.</p>
+        <p className="text-sm text-muted-foreground">
+          {readOnly ? "Select an item to see its details." : "Select an item on the plan or in this list to edit it."}
+        </p>
       </div>
       {room.items.length === 0 ? (
         <p className="rounded-md border border-dashed border-border p-4 text-sm text-muted-foreground">
-          No furniture yet. Use <span className="font-medium text-foreground">Add item</span> in the left toolbar to place your first piece.
+          {readOnly ? (
+            "No furniture in this room."
+          ) : (
+            <>
+              No furniture yet. Use <span className="font-medium text-foreground">Add item</span> in the left toolbar to place your first piece.
+            </>
+          )}
         </p>
       ) : (
         <ul className="-mx-2 grid gap-0.5" aria-label="Furniture">

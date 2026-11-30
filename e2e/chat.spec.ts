@@ -358,18 +358,26 @@ test.describe("C6: the room changes while a turn is running", () => {
 });
 
 test.describe("C11: where the assistant isn't available", () => {
-  test("a shared (signed-out) page shows the assistant as unavailable, with the reason", async ({ browser, request }) => {
-    const { token, roomId } = await scannedRoom(request, "c11", "E2E shared chat");
+  test("a shared (signed-out) page has no assistant and no editing wording", async ({ browser, request }) => {
+    const { token, roomId, detail } = await scannedRoom(request, "c11", "E2E shared chat");
     const { shareCode } = await apiOk<{ shareCode: string }>(request, token, "POST", `/rooms/${roomId}/share`);
     const guest = await browser.newContext();
     const page = await guest.newPage();
     await page.goto(`/s/${shareCode}`);
     await expect(page.getByRole("application", { name: "Floor plan of E2E shared chat" })).toBeVisible();
-    await page.getByRole("button", { name: "Assistant" }).click();
-    const panel = page.getByRole("region", { name: "Assistant" });
-    await expect(panel.getByLabel("Message")).toBeDisabled();
-    await expect(panel.getByRole("button", { name: "Send" })).toBeDisabled();
-    await expect(panel).toContainText("The assistant isn't connected for this room.");
+    await expect(page.getByRole("button", { name: "Assistant" })).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Assistant" })).toHaveCount(0);
+    const inspector = page.getByRole("complementary", { name: "Inspector" });
+    await expect(inspector).toContainText("Select an item to see its details.");
+    await expect(inspector).not.toContainText("to edit it");
+    await expect(page.getByRole("button", { name: "Save" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Correct the size" })).toHaveCount(0);
+    // At phone width the selected item's card doesn't send a guest off to edit it elsewhere.
+    await page.setViewportSize({ width: 390, height: 800 });
+    const first = detail.layout!.items[0]!;
+    await page.locator(`[data-testid="item"][data-item-id="${first.id}"]`).click();
+    await expect(page.locator("main").getByRole("paragraph").getByText(first.name, { exact: true })).toBeVisible();
+    await expect(page.getByText("Open this room on a tablet or laptop to edit it.")).toHaveCount(0);
     await guest.close();
   });
 

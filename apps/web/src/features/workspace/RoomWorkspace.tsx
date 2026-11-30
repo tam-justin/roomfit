@@ -387,7 +387,7 @@ function WorkspaceInner({
       } else if (!readOnly && mod && k === "d" && state.selectedId) {
         e.preventDefault();
         dispatch({ type: "duplicateItem", id: state.selectedId });
-      } else if (e.key === "?" && !mod) {
+      } else if (!readOnly && e.key === "?" && !mod) {
         e.preventDefault();
         setShortcutsOpen(true);
       }
@@ -572,7 +572,8 @@ function WorkspaceInner({
             </div>
           )}
           {headerActions}
-          {!isPhone && (
+          {/* A shared (view-only) page has no assistant: it can only change a room its owner is editing. */}
+          {!isPhone && !readOnlyProp && (
             <Hint label={chatOpen ? "Hide assistant" : "Assistant"}>
               <Toggle size="icon" pressed={chatOpen} onPressedChange={setChatOpen} aria-label="Assistant" className="size-9">
                 <MessagesSquare />
@@ -766,13 +767,13 @@ function WorkspaceInner({
                   {w.message}
                 </p>
               ))}
-              <p className="text-sm text-muted-foreground">Open this room on a tablet or laptop to edit it.</p>
+              {!readOnlyProp && <p className="text-sm text-muted-foreground">Open this room on a tablet or laptop to edit it.</p>}
             </div>
           )}
           {isPhone && opening && (
             <div className="absolute inset-x-3 bottom-14 rounded-lg border border-border bg-surface p-3 shadow-pop">
               <p className="font-semibold">{openingName(opening.opening, units)}</p>
-              <p className="text-sm text-muted-foreground">Open this room on a tablet or laptop to edit it.</p>
+              {!readOnlyProp && <p className="text-sm text-muted-foreground">Open this room on a tablet or laptop to edit it.</p>}
             </div>
           )}
         </main>
@@ -836,7 +837,7 @@ function WorkspaceInner({
           </div>
         )}
 
-        {chatOpen && !isPhone && (
+        {chatOpen && !isPhone && !readOnlyProp && (
           <div className="absolute top-14 right-0 bottom-0 z-20 w-80 shadow-pop xl:static xl:z-auto xl:shadow-none">
             {renderChat ? (
               renderChat({ onClose: () => setChatOpen(false) })
