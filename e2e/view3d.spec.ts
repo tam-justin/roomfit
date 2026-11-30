@@ -1,8 +1,8 @@
 import type { Page } from "@playwright/test";
-import { expect, itemShape, openRoom, scannedRoom, signIn, test } from "./helpers";
+import { apiOk, expect, itemShape, openRoom, scannedRoom, signIn, test } from "./helpers";
 
 /**
- * The 3D view (D2, D3). Selection is checked through the inspector, not pixels: the camera looks at the room's
+ * The 3D view (D2, D3, D4). Selection is checked through the inspector, not pixels: the camera looks at the room's
  * centre from the south, and in the rect-bedroom fixture the bed covers that centre.
  * D5 (a screenshot baseline) is left out: Chromium renders WebGL with SwiftShader differently on macOS and on the
  * Linux CI runner, so one baseline can't pass on both, and a per-platform baseline would have to be made on CI.
@@ -74,4 +74,38 @@ test.describe("D2, D3: the 3D view", () => {
     await page.getByRole("button", { name: "Doors closed" }).click();
     await expect(page.getByRole("button", { name: "Doors closed" })).toHaveAttribute("aria-pressed", "false");
   });
+});
+
+test("D4: without WebGL the 3D view says so in place, and the plan still works (editor and shared page)", async ({ page, request, browser }) => {
+  // Remove WebGL the way a browser without it does; 2D canvases still work.
+  const noWebGL = () => {
+    const original = HTMLCanvasElement.prototype.getContext;
+    // @ts-expect-error -- narrowed on purpose: WebGL contexts come back null.
+    HTMLCanvasElement.prototype.getContext = function (type: string, ...args: unknown[]) {
+      return /webgl/i.test(type) ? null : original.call(this, type as "2d", ...(args as []));
+    };
+  };
+  const message = (p: Page) => p.locator("main").getByText("3D view needs WebGL, which this browser has turned off.");
+  const r = await scannedRoom(request, "d4", NAME);
+  await page.addInitScript(noWebGL);
+  await signIn(page, r.email);
+  await openRoom(page, r.roomId, NAME);
+  await page.getByRole("radio", { name: "3D" }).click();
+  await expect(message(page)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Unexpected Application Error!" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: NAME })).toBeVisible();
+  await expect(canvas(page)).toHaveCount(0);
+  await page.getByRole("radio", { name: "Plan" }).click();
+  await expect(page.getByRole("application", { name: `Floor plan of ${NAME}` })).toBeVisible();
+
+  const { shareCode } = await apiOk<{ shareCode: string }>(request, r.token, "POST", `/rooms/${r.roomId}/share`);
+  const guest = await browser.newContext();
+  await guest.addInitScript(noWebGL);
+  const g = await guest.newPage();
+  await g.goto(`/s/${shareCode}`);
+  await g.getByRole("radio", { name: "3D" }).click();
+  await expect(message(g)).toBeVisible();
+  await g.getByRole("radio", { name: "Plan" }).click();
+  await expect(g.getByRole("application", { name: `Floor plan of ${NAME}` })).toBeVisible();
+  await guest.close();
 });

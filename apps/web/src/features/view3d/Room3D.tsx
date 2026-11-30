@@ -1,4 +1,5 @@
-import { Component, Suspense, useEffect, useMemo, useRef, type ReactNode } from "react";
+import { Component, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Box } from "lucide-react";
 import { Canvas, useFrame, type ThreeEvent } from "@react-three/fiber";
 import { ContactShadows, Line, OrbitControls, useGLTF } from "@react-three/drei";
 import * as THREE from "three";
@@ -23,6 +24,7 @@ import {
   type DoorParts,
   type V,
 } from "../../lib/roomGeometry";
+import { cn } from "../../lib/utils";
 import { MODEL_FILES, MODEL_YAW, modelUrl } from "./models";
 import type { Candidate } from "../plan/FloorPlan";
 
@@ -74,52 +76,81 @@ export default function Room3D({ room, selectedId = null, onSelect, theme, class
   const elev = (55 * Math.PI) / 180;
   const camPos: [number, number, number] = [cx, distance * Math.sin(elev), -cy + distance * Math.cos(elev)];
 
+  const [webgl] = useState(hasWebGL);
+  const noWebGL = <NoWebGL className={className} />;
+  if (!webgl) return noWebGL;
+
   return (
     <div className={className} data-testid="room-3d">
-      <Canvas
-        shadows
-        dpr={[1, 2]}
-        camera={{ position: camPos, fov: FOV, near: 0.05, far: 200 }}
-        onPointerMissed={() => onSelect?.(null)}
-      >
-        <color attach="background" args={[colors.bg]} />
-        <hemisphereLight args={[theme === "dark" ? "#9fb3ad" : "#ffffff", theme === "dark" ? "#1a1f1d" : "#c9cfcc", theme === "dark" ? 0.9 : 1.5]} />
-        <directionalLight
-          position={[cx + span * 0.6, span * 1.8, -cy + span * 0.9]}
-          intensity={theme === "dark" ? 1.2 : 1.6}
-          castShadow
-          shadow-mapSize={[2048, 2048]}
-          shadow-camera-left={-span}
-          shadow-camera-right={span}
-          shadow-camera-top={span}
-          shadow-camera-bottom={-span}
-          shadow-bias={-0.0004}
-        />
-        <Floor room={room} color={colors.floor} />
-        <Walls room={room} colors={colors} doorsOpen={doorsOpen} />
-        <ContactShadows position={[cx, 0.002, -cy]} scale={span * 1.6} opacity={theme === "dark" ? 0.6 : 0.35} blur={2.4} far={2} />
-        {room.items.map((it) => (
-          <ItemObject
-            key={it.id}
-            item={it}
-            selected={it.id === selectedId}
-            onSelect={onSelect}
-            colors={colors}
-            level={itemLevels?.[it.id]}
-            flatHead={headless.has(it.id)}
+      {/* Creating the WebGL context can still fail after the check (lost GPU, blocked context): keep the page alive. */}
+      <ModelBoundary fallback={noWebGL}>
+        <Canvas
+          shadows
+          dpr={[1, 2]}
+          camera={{ position: camPos, fov: FOV, near: 0.05, far: 200 }}
+          onPointerMissed={() => onSelect?.(null)}
+        >
+          <color attach="background" args={[colors.bg]} />
+          <hemisphereLight args={[theme === "dark" ? "#9fb3ad" : "#ffffff", theme === "dark" ? "#1a1f1d" : "#c9cfcc", theme === "dark" ? 0.9 : 1.5]} />
+          <directionalLight
+            position={[cx + span * 0.6, span * 1.8, -cy + span * 0.9]}
+            intensity={theme === "dark" ? 1.2 : 1.6}
+            castShadow
+            shadow-mapSize={[2048, 2048]}
+            shadow-camera-left={-span}
+            shadow-camera-right={span}
+            shadow-camera-top={span}
+            shadow-camera-bottom={-span}
+            shadow-bias={-0.0004}
           />
-        ))}
-        {candidates?.map((c, i) => <Ghost key={i} candidate={c} color={colors.accent} />)}
-        <OrbitControls
-          makeDefault
-          target={target}
-          enableDamping
-          dampingFactor={0.08}
-          minDistance={1.2}
-          maxDistance={span * 4}
-          maxPolarAngle={Math.PI / 2.1}
-        />
-      </Canvas>
+          <Floor room={room} color={colors.floor} />
+          <Walls room={room} colors={colors} doorsOpen={doorsOpen} />
+          <ContactShadows position={[cx, 0.002, -cy]} scale={span * 1.6} opacity={theme === "dark" ? 0.6 : 0.35} blur={2.4} far={2} />
+          {room.items.map((it) => (
+            <ItemObject
+              key={it.id}
+              item={it}
+              selected={it.id === selectedId}
+              onSelect={onSelect}
+              colors={colors}
+              level={itemLevels?.[it.id]}
+              flatHead={headless.has(it.id)}
+            />
+          ))}
+          {candidates?.map((c, i) => <Ghost key={i} candidate={c} color={colors.accent} />)}
+          <OrbitControls
+            makeDefault
+            target={target}
+            enableDamping
+            dampingFactor={0.08}
+            minDistance={1.2}
+            maxDistance={span * 4}
+            maxPolarAngle={Math.PI / 2.1}
+          />
+        </Canvas>
+      </ModelBoundary>
+    </div>
+  );
+}
+
+/** Whether this browser can create a WebGL context at all (some turn it off, or block it on old GPUs). */
+function hasWebGL(): boolean {
+  try {
+    const canvas = document.createElement("canvas");
+    return Boolean(canvas.getContext("webgl2") ?? canvas.getContext("webgl"));
+  } catch {
+    return false;
+  }
+}
+
+function NoWebGL({ className }: { className?: string }) {
+  return (
+    <div className={cn("grid place-items-center bg-[var(--plan-bg)] p-6", className)} data-testid="room-3d">
+      <div role="status" className="grid max-w-sm justify-items-center gap-2 text-center">
+        <Box className="size-6 text-muted-foreground" aria-hidden />
+        <p className="text-base font-medium">3D view needs WebGL, which this browser has turned off.</p>
+        <p className="text-sm text-muted-foreground">The floor plan still works: switch back to Plan.</p>
+      </div>
     </div>
   );
 }
