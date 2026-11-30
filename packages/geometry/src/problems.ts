@@ -1,5 +1,6 @@
 import type { Item, Room } from "@roomfit/schema";
 import { roomContext, type RoomContext } from "./zones.js";
+import { itemRef } from "./names.js";
 import {
   add,
   convexOverlap,
@@ -109,7 +110,7 @@ export function itemProblems(room: Room | RoomContext, item: Item, items?: reado
   for (const o of list) {
     if (o === item || o.id === item.id) continue;
     if (rectsOverlap(f, footprint(o), -TOLERANCE) && !isBedHeadboardPair(item, o)) {
-      out.push({ code: "overlap", level: "bad", message: `overlaps the ${o.name.toLowerCase()}`, otherId: o.id });
+      out.push({ code: "overlap", level: "bad", message: `overlaps ${itemRef(o.name)}`, otherId: o.id });
     }
   }
 

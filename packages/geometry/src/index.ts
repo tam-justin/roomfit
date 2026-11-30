@@ -139,3 +139,4 @@ export {
   type TypedMeasurement,
   type TypedUnit,
 } from "./scale.js";
+export { capFirst, itemRef, itemRefs } from "./names.js";

@@ -1,5 +1,5 @@
 import { AiUnavailableError, createAiClient, createFakeAi, type FakeStep } from "@roomfit/adapters/ai";
-import { findSpots, footprint, isHeadboardOf, normalizeAngle, roomProblems, splitWall, walkway, withDismissals, type Units } from "@roomfit/geometry";
+import { findSpots, footprint, isHeadboardOf, itemRef, itemRefs, normalizeAngle, roomProblems, splitWall, walkway, withDismissals, type Units } from "@roomfit/geometry";
 import { convertScanResult, Room, type Item } from "@roomfit/schema";
 import { loadFixture, type FixtureName } from "@roomfit/schema/fixtures";
 import { describe, expect, it } from "vitest";
@@ -159,7 +159,7 @@ describe("commands are applied only when the checks pass", () => {
     expect(-(rel[0]! * front[0] + rel[1]! * front[1])).toBeGreaterThan(bed.size[1] / 2 - ns.size[1] / 2 - 0.1);
     expect(Math.abs(rel[0]! * front[1] - rel[1]! * front[0])).toBeGreaterThan(bed.size[0] / 2);
     expect(Math.cos(ns.angle - bed.angle)).toBeGreaterThan(0.999);
-    expect(out.reply).toMatch(/^Moved the nightstand 1 next to the bed, by its head: /);
+    expect(out.reply).toMatch(/^Moved Nightstand 1 next to the bed, by its head: /);
     expectNoNewBad(room, after);
   });
 
@@ -212,7 +212,7 @@ describe("commands are applied only when the checks pass", () => {
     const { out } = await chat(bedroom(), "rotate the bed 90 degrees", [say({ command: "rotate", item: "i0", degrees: 90 })]);
     expect(out.kind).toBe("refused");
     if (out.kind !== "refused") return;
-    expect(out.reasons).toEqual(["The bed overlaps the nightstand 1", "The bed overlaps the nightstand 2"]);
+    expect(out.reasons).toEqual(["The bed overlaps Nightstand 1", "The bed overlaps Nightstand 2"]);
     expect(out.reply).toMatch(/^I didn't turn the bed: /);
   });
 
@@ -568,7 +568,8 @@ describe("find_spot answers come from findSpots", () => {
     expect(fit.spots).toEqual([]);
     expect(out).toMatchObject({ kind: "answer", candidates: [] });
     expect(out.reply).toMatch(/^No, a platform \(390 × 350 × 100 cm\) doesn't fit: /);
-    expect(out.reply).toContain(fit.failed[0]!.message);
+    // The reason continues the sentence, lower case: "…doesn't fit: no spot inside the walls is big enough…".
+    expect(out.reply).toContain(`doesn't fit: ${fit.failed[0]!.message.charAt(0).toLowerCase()}${fit.failed[0]!.message.slice(1)}`);
     expect(fit.failed[0]!.check).toBe("room");
   });
 
@@ -653,5 +654,15 @@ describe("l-shaped office", () => {
     const text = describeRoom(roomContext(room), "cm");
     for (const it of room.items) expect(text).toContain(`- "${it.name}" (ID ${it.id}; ${it.type})`);
     expect(footprint(room.items[0]!).width).toBe(room.items[0]!.size[0]);
+  });
+});
+
+describe("item names in replies", () => {
+  it("are written as the furniture list shows them: acronyms keep their case, numbered names have no 'the'", () => {
+    expect(itemRef("Desk chair")).toBe("the desk chair");
+    expect(itemRef("TV stand")).toBe("the TV stand");
+    expect(itemRef("Chair 2")).toBe("Chair 2");
+    expect(itemRef("IKEA BILLY")).toBe("the IKEA BILLY");
+    expect(itemRefs(["Bed", "Nightstand 1", "Bed"])).toBe("the bed, Nightstand 1");
   });
 });

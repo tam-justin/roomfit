@@ -7,6 +7,7 @@ import {
   footprintAxes,
   footprintCorners,
   formatLength,
+  itemRef,
   openingFrame,
   pointSegmentDistance,
   scale,
@@ -28,8 +29,8 @@ export function sizeText(size: readonly number[], units: Units): string {
   return size.map((v) => formatLength(v, "ft")).join(" × ");
 }
 
-/** "the desk chair": item names as the geometry messages use them. */
-export const the = (item: Pick<Item, "name">) => `the ${item.name.toLowerCase()}`;
+/** "the desk chair", "the TV stand", "Chair 2": an item named as the furniture list shows it (see itemRef). */
+export const the = (item: Pick<Item, "name">) => itemRef(item.name);
 
 /** Wall position and room-side normal, the same way doors and windows are framed. */
 export function wallFrame(ctx: RoomContext, wall: Wall): OpeningFrame {

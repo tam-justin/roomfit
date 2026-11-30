@@ -1,5 +1,6 @@
 import type { Item, Room, Vec2 } from "@roomfit/schema";
 import { boundaryIssue } from "./checks.js";
+import { itemRefs } from "./names.js";
 import { toContext, TOLERANCE, wallHit } from "./problems.js";
 import { blockFootprint, canReach, flood, walkBase, WALKWAY } from "./reach.js";
 import { formatLength, type Units } from "./units.js";
@@ -307,7 +308,7 @@ export function findSpots(room: Room | RoomContext, spec: FitSpec, opts: FindSpo
     }
     const unsure = obstacles.filter((o) => o.check && rectsOverlap(f, footprint(o), NEAR));
     if (unsure.length) {
-      why.push(`it's next to the ${unsure.map((o) => o.name.toLowerCase()).join(", ")}, whose size needs checking`);
+      why.push(`it's next to ${itemRefs(unsure.map((o) => o.name))}, whose size needs checking`);
     }
     if (!base) why.push("there's no door to check the walkway from");
     const uncertain = why.length ? `Not sure: ${why.join("; ")}` : null;

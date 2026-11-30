@@ -287,7 +287,7 @@ test.describe("C4/C5: requests the assistant can't carry out as asked", () => {
     await sendChat(page, "turn the bed 90 degrees");
     const bubble = assistantBubble(page, "I didn't turn the bed:");
     await expect(bubble).toHaveAttribute("data-tone", "refused");
-    await expect(bubble.getByRole("list", { name: "Reasons" })).toContainText("The bed overlaps the nightstand 1");
+    await expect(bubble.getByRole("list", { name: "Reasons" })).toContainText("The bed overlaps Nightstand 1");
     expect((await apiGet<Detail>(request, token, `/rooms/${roomId}`)).version).toBe(1);
   });
 
