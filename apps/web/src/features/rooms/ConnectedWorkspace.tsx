@@ -102,14 +102,18 @@ export function ConnectedWorkspace({ detail }: { detail: RoomDetail & { layout: 
   // Leaving the room inside the app (back arrow, links, the browser's Back) with unsaved edits asks first. Reads the
   // editor's live state, so a finished save, "Load the latest" or an applied chat change never triggers it.
   const blocker = useBlocker(({ currentLocation, nextLocation }) => Boolean(handle.current?.dirty()) && currentLocation.pathname !== nextLocation.pathname);
+  const blockerRef = useRef(blocker);
+  blockerRef.current = blocker;
   const [leaving, setLeaving] = useState(false);
   const saveAndLeave = async () => {
     setLeaving(true);
     const ok = (await handle.current?.save()) ?? false;
     setLeaving(false);
-    if (blocker.state !== "blocked") return;
-    if (ok) blocker.proceed();
-    else blocker.reset();
+    // Read after the save: the blocker of the render that started it may be out of date.
+    const b = blockerRef.current;
+    if (b.state !== "blocked") return;
+    if (ok) b.proceed();
+    else b.reset();
   };
 
   const onStale = useCallback((current: { version: number; layout: Room }) => {
