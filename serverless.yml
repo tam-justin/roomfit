@@ -48,6 +48,9 @@ params:
     geminiModel: ${env:GEMINI_MODEL, ''}
     groqApiKey: ${env:GROQ_API_KEY, ''}
     groqModel: ${env:GROQ_MODEL, ''}
+    # serverless-offline hands functions only AWS_* from the shell (no HOME), so Google's Application Default
+    # Credentials can't find gcloud's file on their own; point at it explicitly.
+    googleCredentialsFile: ${env:GOOGLE_APPLICATION_CREDENTIALS, '${env:HOME}/.config/gcloud/application_default_credentials.json'}
     productHostAllowlist: ${env:PRODUCT_HOST_ALLOWLIST, ''} # empty: the app's default list
     adminScanAllowance: ${env:ADMIN_SCAN_ALLOWANCE, '10'}
     globalDailyScanCap: ${env:GLOBAL_DAILY_SCAN_CAP, '30'}
@@ -92,6 +95,7 @@ params:
     geminiModel: ${ssm:/roomfit/gemini-model}
     groqApiKey: ""
     groqModel: ""
+    googleCredentialsFile: "" # AWS uses GOOGLE_SERVICE_ACCOUNT_JSON from the roomfit/app secret
     productHostAllowlist: www.ikea.com,www.amazon.com
     adminScanAllowance: "10"
     globalDailyScanCap: "30"
@@ -204,6 +208,7 @@ provider:
     GEMINI_MODEL: ${param:geminiModel}
     GROQ_API_KEY: ${param:groqApiKey}
     GROQ_MODEL: ${param:groqModel}
+    GOOGLE_APPLICATION_CREDENTIALS: ${param:googleCredentialsFile}
     PRODUCT_HOST_ALLOWLIST: ${param:productHostAllowlist}
     ADMIN_SCAN_ALLOWANCE: ${param:adminScanAllowance}
     GLOBAL_DAILY_SCAN_CAP: ${param:globalDailyScanCap}
