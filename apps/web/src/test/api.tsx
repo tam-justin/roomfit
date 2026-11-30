@@ -1,7 +1,7 @@
 import { vi } from "vitest";
 import { render } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import type { ReactNode } from "react";
 import { PreferencesProvider } from "../lib/preferences";
 import { setSession } from "../lib/session";
@@ -78,14 +78,13 @@ export function renderApp(ui: ReactNode, { path = "/", route = "/", routes = {} 
     <PreferencesProvider>
       <QueryClientProvider client={qc}>
         <TooltipProvider>
-          <MemoryRouter initialEntries={[path]}>
-            <Routes>
-              <Route path={route} element={ui} />
-              {Object.entries(routes).map(([p, el]) => (
-                <Route key={p} path={p} element={el} />
-              ))}
-            </Routes>
-          </MemoryRouter>
+          {/* A data router, like the app's, so pages can use data-router hooks (useBlocker). */}
+          <RouterProvider
+            router={createMemoryRouter(
+              [{ path: route, element: ui }, ...Object.entries(routes).map(([p, el]) => ({ path: p, element: el }))],
+              { initialEntries: [path] },
+            )}
+          />
           <Toaster />
         </TooltipProvider>
       </QueryClientProvider>

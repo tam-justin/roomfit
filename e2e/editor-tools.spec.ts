@@ -1,5 +1,5 @@
 import type { APIRequestContext, Page } from "@playwright/test";
-import { apiGet, apiOk, expect, itemShape, openRoom, scannedRoom, signIn, test, type Detail, type Layout } from "./helpers";
+import { apiGet, apiOk, expect, itemShape, openAssistant, openRoom, scannedRoom, sendChat, signIn, test, type Detail, type Layout } from "./helpers";
 
 /** The editor's P1/P2 features (keyboard, inspector actions, catalog, units, size correction, openings, checks, view toggles, limits) and its failure paths. */
 
@@ -217,6 +217,99 @@ test.describe("E9: leaving with unsaved changes", () => {
     await page.getByRole("link", { name: "All rooms" }).click();
     await expect(page.getByRole("heading", { name: "Your rooms" })).toBeVisible();
     expect(dialogs).toEqual([]);
+  });
+
+  /** Collects any native dialog (an in-app leave must never use one). */
+  function nativeDialogs(page: Page) {
+    const native: string[] = [];
+    page.on("dialog", (d) => {
+      native.push(d.type());
+      void d.dismiss();
+    });
+    return native;
+  }
+  /** Moves the desk so the editor has an unsaved edit. */
+  async function unsavedEdit(page: Page, detail: Detail) {
+    await itemShape(page, itemNamed(detail.layout!, "Desk").id).focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.getByText("Unsaved changes")).toBeVisible();
+  }
+  const leaveDialog = (page: Page) => page.getByRole("alertdialog", { name: "Leave without saving?" });
+
+  test("leaving inside the app (All rooms, the browser's Back) asks in the app first; Stay keeps the edits", async ({ page, request }) => {
+    const r = await scannedRoom(request, "e9stay", NAME);
+    await signIn(page, r.email);
+    const native = nativeDialogs(page);
+    // Opened from the rooms list, so the browser's Back stays inside the app.
+    await page.getByRole("link", { name: NAME }).click();
+    await expect(plan(page)).toBeVisible({ timeout: 20_000 });
+    await unsavedEdit(page, r.detail);
+    await page.getByRole("link", { name: "All rooms" }).click();
+    await expect(leaveDialog(page)).toBeVisible();
+    await leaveDialog(page).getByRole("button", { name: "Stay" }).click();
+    await expect(leaveDialog(page)).toHaveCount(0);
+    await expect(page).toHaveURL(/\/rooms\/[^/]+$/);
+    await expect(page.getByText("Unsaved changes")).toBeVisible();
+    // The browser's Back inside the app asks too.
+    await page.evaluate(() => history.back());
+    await expect(leaveDialog(page)).toBeVisible();
+    await leaveDialog(page).getByRole("button", { name: "Stay" }).click();
+    await expect(page).toHaveURL(/\/rooms\/[^/]+$/);
+    await expect(page.getByText("Unsaved changes")).toBeVisible();
+    expect(native).toEqual([]);
+  });
+
+  test("Leave without saving drops the edits; Save and leave saves them first", async ({ page, request }) => {
+    const { detail, token, roomId } = await editorRoom(page, request, "e9leave");
+    const desk = itemNamed(detail.layout!, "Desk");
+    const native = nativeDialogs(page);
+    await unsavedEdit(page, detail);
+    await page.getByRole("link", { name: "All rooms" }).click();
+    await leaveDialog(page).getByRole("button", { name: "Leave without saving" }).click();
+    await expect(page.getByRole("heading", { name: "Your rooms" })).toBeVisible();
+    expect((await latest(request, token, roomId)).version).toBe(detail.version);
+
+    await openRoom(page, roomId, NAME);
+    await unsavedEdit(page, detail);
+    await page.getByRole("link", { name: "All rooms" }).click();
+    await leaveDialog(page).getByRole("button", { name: "Save and leave" }).click();
+    await expect(page.getByRole("heading", { name: "Your rooms" })).toBeVisible();
+    const after = await latest(request, token, roomId);
+    expect(after.version).toBe(detail.version! + 1);
+    expect(itemNamed(after.layout!, "Desk").center[0]).toBeCloseTo(desk.center[0] + 0.05, 3);
+    expect(native).toEqual([]);
+  });
+
+  test("after a save, an applied chat change or Load the latest, leaving doesn't ask", async ({ page, request, consoleErrors }) => {
+    consoleErrors.expect(/status of 409.*\/api\/rooms\/[^/]+\/layout\)$/, "the stale PUT /rooms/{id}/layout answers 409, which Chrome logs");
+    const { detail, token, roomId } = await editorRoom(page, request, "e9quiet");
+    const allRooms = async () => {
+      await page.getByRole("link", { name: "All rooms" }).click();
+      await expect(page.getByRole("heading", { name: "Your rooms" })).toBeVisible();
+      await expect(leaveDialog(page)).toHaveCount(0);
+    };
+    const native = nativeDialogs(page);
+    // A save.
+    await unsavedEdit(page, detail);
+    await save(page);
+    await allRooms();
+    // A chat turn that applies a change (it loads the saved chat version into the editor).
+    await openRoom(page, roomId, NAME);
+    await openAssistant(page);
+    await sendChat(page, "turn the desk chair 90 degrees");
+    await expect(page.getByRole("list", { name: "Conversation" }).locator('[data-tone="applied"]')).toHaveCount(1, { timeout: 15_000 });
+    await expect(saveButton(page)).toBeDisabled();
+    await allRooms();
+    // The 409 "changed elsewhere" dialog's Load the latest.
+    await openRoom(page, roomId, NAME);
+    await unsavedEdit(page, detail);
+    const current = await latest(request, token, roomId);
+    await apiOk(request, token, "PUT", `/rooms/${roomId}/layout`, { baseVersion: current.version, layout: current.layout, units: "ft" });
+    await saveButton(page).click();
+    await page.getByRole("dialog", { name: "This room changed elsewhere" }).getByRole("button", { name: "Load the latest" }).click();
+    await expect(page.getByText("Loaded the latest version")).toBeVisible();
+    await allRooms();
+    expect(native).toEqual([]);
   });
 });
 

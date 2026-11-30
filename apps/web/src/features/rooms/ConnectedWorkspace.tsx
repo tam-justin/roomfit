@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useBlocker } from "react-router-dom";
 import type { Room } from "@roomfit/schema";
 import { LoaderCircle } from "lucide-react";
 import { Button } from "../../components/ui/button";
@@ -96,6 +97,19 @@ export function ConnectedWorkspace({ detail }: { detail: RoomDetail & { layout: 
     } finally {
       setResolving(null);
     }
+  };
+
+  // Leaving the room inside the app (back arrow, links, the browser's Back) with unsaved edits asks first. Reads the
+  // editor's live state, so a finished save, "Load the latest" or an applied chat change never triggers it.
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => Boolean(handle.current?.dirty()) && currentLocation.pathname !== nextLocation.pathname);
+  const [leaving, setLeaving] = useState(false);
+  const saveAndLeave = async () => {
+    setLeaving(true);
+    const ok = (await handle.current?.save()) ?? false;
+    setLeaving(false);
+    if (blocker.state !== "blocked") return;
+    if (ok) blocker.proceed();
+    else blocker.reset();
   };
 
   const onStale = useCallback((current: { version: number; layout: Room }) => {
@@ -214,6 +228,27 @@ export function ConnectedWorkspace({ detail }: { detail: RoomDetail & { layout: 
             <Button variant="primary" onClick={() => void resolve("keep")} disabled={resolving !== null}>
               {resolving === "keep" && <LoaderCircle className="animate-spin" />}
               Keep mine
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={blocker.state === "blocked"} onOpenChange={(o) => !o && !leaving && blocker.reset?.()}>
+        <DialogContent hideClose role="alertdialog">
+          <DialogHeader>
+            <DialogTitle>Leave without saving?</DialogTitle>
+            <DialogDescription>Your changes to this room aren't saved yet. If you leave now, they're lost.</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button onClick={() => blocker.reset?.()} disabled={leaving}>
+              Stay
+            </Button>
+            <Button variant="danger-ghost" onClick={() => blocker.proceed?.()} disabled={leaving}>
+              Leave without saving
+            </Button>
+            <Button variant="primary" onClick={() => void saveAndLeave()} disabled={leaving}>
+              {leaving && <LoaderCircle className="animate-spin" />}
+              Save and leave
             </Button>
           </DialogFooter>
         </DialogContent>
