@@ -6,7 +6,7 @@ import { TEST_ENV } from "./env.js";
  * Global setup for `npm run offline:check`: starts serverless-offline (serverless.yml, stage `local`) on its own
  * ports against the test database and bucket, waits for GET /health, and stops it after the run.
  *
- * Tests never call Modal, Gemini or Groq. Serverless v4 loads `.env.<stage>` by itself, so for stage `local` it
+ * Tests never call Modal or Gemini. Serverless v4 loads `.env.<stage>` by itself, so for stage `local` it
  * reads `.env.local` (real provider settings) into every variable the process doesn't already have. The provider
  * settings are therefore set to empty strings here (dotenv never overrides a set variable), and the run aborts
  * unless GET /status confirms no scan worker and no AI are configured.
@@ -22,8 +22,6 @@ const NO_PROVIDERS = [
   "VERTEX_PROJECT",
   "VERTEX_LOCATION",
   "GEMINI_MODEL",
-  "GROQ_API_KEY",
-  "GROQ_MODEL",
   "GOOGLE_SERVICE_ACCOUNT_JSON",
   "GOOGLE_APPLICATION_CREDENTIALS",
   "SCAN_RESULTS_DIR",

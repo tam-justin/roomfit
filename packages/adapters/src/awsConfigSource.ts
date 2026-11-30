@@ -5,7 +5,7 @@ import { envSource, type AsyncConfigSource, type ConfigSource } from "./config.j
 export const APP_SECRET_ID = "roomfit/app";
 
 /** The only settings taken from the secret; anything else in it (a stray DATABASE_URL, PLACEMENT…) is ignored. */
-export const SECRET_KEYS = ["TURNSTILE_SECRET", "MODAL_SCAN_KEY", "GROQ_API_KEY", "GOOGLE_SERVICE_ACCOUNT_JSON"] as const;
+export const SECRET_KEYS = ["TURNSTILE_SECRET", "MODAL_SCAN_KEY", "GOOGLE_SERVICE_ACCOUNT_JSON"] as const;
 const SECRET_KEY_SET = new Set<string>(SECRET_KEYS);
 
 export interface SecretsManagerSourceOptions {
@@ -17,8 +17,8 @@ export interface SecretsManagerSourceOptions {
 
 /**
  * AWS config source. `load()` runs once per cold start: it reads the `roomfit/app` secret (a JSON object whose keys
- * are env-var names: `TURNSTILE_SECRET`, `MODAL_SCAN_KEY`, `GROQ_API_KEY`, `GOOGLE_SERVICE_ACCOUNT_JSON`) and
- * returns a source where those keys win over Lambda env vars. Other keys in the secret are ignored.
+ * are env-var names: `TURNSTILE_SECRET`, `MODAL_SCAN_KEY`, `GOOGLE_SERVICE_ACCOUNT_JSON`) and returns a source
+ * where those keys win over Lambda env vars. Other keys in the secret are ignored.
  *
  * `PLACEMENT=vpc` functions skip Secrets Manager: the private subnets have no route to it (no NAT, no interface
  * endpoint), and they need no provider secret (they sign in to RDS with an IAM token).

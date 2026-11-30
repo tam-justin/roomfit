@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AiUnavailableError, createAiClient, createFakeAi, GROQ_URL, vertexBody, vertexMeta, vertexText, vertexUrl } from "../../src/ai/index.js";
+import { AiUnavailableError, createAiClient, createFakeAi, vertexBody, vertexMeta, vertexText, vertexUrl } from "../../src/ai/index.js";
 
 interface Seen {
   url: string;
@@ -7,13 +7,13 @@ interface Seen {
   body: Record<string, unknown>;
 }
 
-/** Fetch stub: records each request and answers from a per-host handler. */
-function stubFetch(handlers: { gemini?: () => Response | Promise<Response>; groq?: () => Response | Promise<Response> }) {
+/** Fetch stub: records each request and answers from the Gemini handler. */
+function stubFetch(handlers: { gemini?: () => Response | Promise<Response> }) {
   const seen: Seen[] = [];
   const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
     seen.push({ url, headers: init?.headers as Record<string, string>, body: JSON.parse(String(init?.body)) });
-    const h = url.startsWith(GROQ_URL) ? handlers.groq : handlers.gemini;
+    const h = handlers.gemini;
     if (!h) throw new TypeError("fetch failed");
     return h();
   }) as typeof globalThis.fetch;
@@ -22,7 +22,6 @@ function stubFetch(handlers: { gemini?: () => Response | Promise<Response>; groq
 
 const geminiOk = (text: string) => () =>
   new Response(JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text }] } }] }), { status: 200 });
-const groqOk = (text: string) => () => new Response(JSON.stringify({ choices: [{ message: { content: text } }] }), { status: 200 });
 
 const req = { system: "sys", messages: [{ role: "user" as const, text: "hi" }, { role: "assistant" as const, text: "yo" }] };
 
@@ -118,100 +117,61 @@ describe("Vertex request builder", () => {
   });
 });
 
-describe("fallback to Groq", () => {
-  const base = { vertexProject: "proj", groqApiKey: "gk", groqModel: "llama", getAccessToken: async () => "t" };
+describe("when Gemini fails", () => {
+  const base = { vertexProject: "proj", getAccessToken: async () => "t" };
 
-  it("uses Groq when Gemini throws, with json_object format", async () => {
-    const { fetch, seen } = stubFetch({ gemini: () => new Response("boom", { status: 500 }), groq: groqOk('{"command":"answer","text":"hi"}') });
-    const out = await createAiClient({ ...base, fetch }).complete({ ...req, json: true });
-    expect(out.provider).toBe("groq");
-    expect(seen.map((s) => s.url)).toEqual([expect.stringContaining("aiplatform"), GROQ_URL]);
-    expect(seen[1]!.headers.authorization).toBe("Bearer gk");
-    expect(seen[1]!.body).toEqual({
-      model: "llama",
-      temperature: 0.2,
-      messages: [
-        { role: "system", content: "sys" },
-        { role: "user", content: "hi" },
-        { role: "assistant", content: "yo" },
-      ],
-      response_format: { type: "json_object" },
-    });
-  });
-
-  it("uses Groq when Gemini times out", async () => {
-    // Gemini never answers; only the deadline's abort ends the call.
-    const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-      if (String(input) === GROQ_URL) return groqOk("late but fine")();
-      return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
-    }) as typeof globalThis.fetch;
-    const out = await createAiClient({ ...base, fetch }).complete({ ...req, timeoutMs: 20 });
-    expect(out).toEqual({ text: "late but fine", provider: "groq" });
-  });
-
-  it("keeps one deadline across both providers: Gemini stops early, Groq gets what is left", async () => {
-    const started = Date.now();
-    let geminiAbortedAt = 0;
-    let groqAbortedAt = 0;
-    const fetch = (async (input: string | URL | Request, init?: RequestInit) =>
-      new Promise<Response>((_, reject) =>
-        init?.signal?.addEventListener("abort", () => {
-          if (String(input) === GROQ_URL) groqAbortedAt = Date.now() - started;
-          else geminiAbortedAt = Date.now() - started;
-          reject(new DOMException("aborted", "AbortError"));
-        }),
-      )) as typeof globalThis.fetch;
-    await expect(createAiClient({ ...base, fetch }).complete({ ...req, timeoutMs: 400 })).rejects.toBeInstanceOf(AiUnavailableError);
-    expect(geminiAbortedAt).toBeGreaterThanOrEqual(290); // 400 − a quarter kept for Groq
-    expect(geminiAbortedAt).toBeLessThan(380);
-    expect(groqAbortedAt).toBeGreaterThanOrEqual(390);
-    expect(groqAbortedAt).toBeLessThan(500); // not another full 400 ms
-  });
-
-  it("skips Gemini when the failure switch is on, and when Vertex isn't configured", async () => {
-    const a = stubFetch({ gemini: geminiOk("g"), groq: groqOk("q") });
-    const out = await createAiClient({ ...base, fetch: a.fetch, isFailing: async (p) => p === "gemini" }).complete(req);
-    expect(out.provider).toBe("groq");
-    expect(a.seen.map((s) => s.url)).toEqual([GROQ_URL]);
-
-    const b = stubFetch({ groq: groqOk("q") });
-    expect((await createAiClient({ groqApiKey: "gk", fetch: b.fetch }).complete(req)).provider).toBe("groq");
-  });
-
-  it("throws AiUnavailableError when both fail, without leaking secrets", async () => {
-    const { fetch } = stubFetch({ gemini: () => new Response("x", { status: 503 }), groq: () => new Response("x", { status: 429 }) });
-    const err = await createAiClient({ ...base, fetch }).complete(req).catch((e: unknown) => e);
+  it("throws AiUnavailableError with a short reason, without leaking prompts or tokens", async () => {
+    const { fetch } = stubFetch({ gemini: () => new Response("x", { status: 503 }) });
+    const err = await createAiClient({ ...base, getAccessToken: async () => "tok-secret", fetch }).complete(req).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(AiUnavailableError);
     expect((err as Error).message).toContain("HTTP 503");
-    expect((err as Error).message).toContain("HTTP 429");
-    expect((err as Error).message).not.toContain("gk");
+    expect((err as Error).message).not.toContain("tok-secret");
     expect((err as Error).message).not.toContain("sys");
   });
 
-  it("throws AiUnavailableError when nothing is configured", async () => {
-    const { fetch, seen } = stubFetch({});
-    await expect(createAiClient({ fetch }).complete(req)).rejects.toBeInstanceOf(AiUnavailableError);
-    expect(seen).toHaveLength(0);
+  it("turns a network error (fetch rejects) into AiUnavailableError, naming only the error type", async () => {
+    const fetch = (async () => {
+      throw new TypeError("fetch failed");
+    }) as typeof globalThis.fetch;
+    const err = await createAiClient({ ...base, fetch }).complete(req).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AiUnavailableError);
+    expect((err as Error).message).toContain("TypeError");
   });
 
-  it("never sends url-context requests to Groq", async () => {
-    const { fetch, seen } = stubFetch({ gemini: () => new Response("x", { status: 500 }), groq: groqOk("q") });
-    await expect(createAiClient({ ...base, fetch }).complete({ ...req, urlContext: true })).rejects.toBeInstanceOf(AiUnavailableError);
-    expect(seen.map((s) => s.url)).not.toContain(GROQ_URL);
+  it("gives Gemini the whole timeout", async () => {
+    const started = Date.now();
+    let abortedAt = 0;
+    const fetch = (async (_input: string | URL | Request, init?: RequestInit) =>
+      new Promise<Response>((_, reject) =>
+        init?.signal?.addEventListener("abort", () => {
+          abortedAt = Date.now() - started;
+          reject(new DOMException("aborted", "AbortError"));
+        }),
+      )) as typeof globalThis.fetch;
+    const err = await createAiClient({ ...base, fetch }).complete({ ...req, timeoutMs: 200 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AiUnavailableError);
+    expect((err as Error).message).toContain("timed out after 200 ms");
+    expect(abortedAt).toBeGreaterThanOrEqual(190);
   });
 
-  it("never sends web-search requests to Groq", async () => {
-    const { fetch, seen } = stubFetch({ gemini: () => new Response("x", { status: 500 }), groq: groqOk("q") });
-    await expect(createAiClient({ ...base, fetch }).complete({ ...req, googleSearch: true })).rejects.toBeInstanceOf(AiUnavailableError);
-    expect(seen.map((s) => s.url)).not.toContain(GROQ_URL);
+  it("skips Gemini when the failure switch is on, and when Vertex isn't configured", async () => {
+    const a = stubFetch({ gemini: geminiOk("g") });
+    const err = await createAiClient({ ...base, fetch: a.fetch, isFailing: async (p) => p === "gemini" }).complete(req).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AiUnavailableError);
+    expect((err as Error).message).toContain("switched off");
+    expect(a.seen).toHaveLength(0);
+
+    const b = stubFetch({});
+    await expect(createAiClient({ fetch: b.fetch }).complete(req)).rejects.toBeInstanceOf(AiUnavailableError);
+    expect(b.seen).toHaveLength(0);
   });
 });
 
 describe("createFakeAi", () => {
   it("replays the script, records calls and throws scripted errors", async () => {
-    const ai = createFakeAi(["one", { text: "two", provider: "groq" }, new Error("down"), (r) => `echo ${r.system}`]);
+    const ai = createFakeAi(["one", { text: "two", provider: "gemini" }, new Error("down"), (r) => `echo ${r.system}`]);
     expect(await ai.complete(req)).toEqual({ text: "one", provider: "gemini" });
-    expect(await ai.complete(req)).toEqual({ text: "two", provider: "groq" });
+    expect(await ai.complete(req)).toEqual({ text: "two", provider: "gemini" });
     await expect(ai.complete(req)).rejects.toThrow("down");
     expect((await ai.complete(req)).text).toBe("echo sys");
     await expect(ai.complete(req)).rejects.toThrow(/exhausted/);

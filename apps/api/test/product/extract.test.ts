@@ -347,9 +347,7 @@ describe("extractProductText", () => {
     expect(await big.out).toMatchObject({ ok: false, reason: expect.stringContaining("doesn't look right") });
   });
 
-  it("a Groq answer is accepted (no URL is involved); both providers down → type it", async () => {
-    const groq = paste("A nice desk", [{ text: JSON.stringify({ name: "Desk", width: 120, depth: 60, height: 75, units: "cm" }), provider: "groq" }]);
-    expect(await groq.out).toMatchObject({ ok: true, size: [1.2, 0.6, 0.75], via: "paste" });
+  it("Gemini down → type it", async () => {
     const down = paste("A nice desk", [new AiUnavailableError()]);
     expect(await down.out).toEqual({ ok: false, code: "needs_typed_size", reason: "We couldn't read that text right now — type the size instead." });
   });

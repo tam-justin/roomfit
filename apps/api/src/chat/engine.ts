@@ -26,7 +26,7 @@ export interface ChatInput {
  * (Nov 28, 2026).
  */
 export const CHAT_BUDGET_MS = 120_000;
-/** Gemini thinking level for chat turns (see CHAT_BUDGET_MS); Groq ignores it. */
+/** Gemini thinking level for chat turns (see CHAT_BUDGET_MS). */
 export const CHAT_THINKING: NonNullable<AiRequest["thinking"]> = "medium";
 /** A retry gets at least this long, or the turn says it didn't understand instead. */
 const CHAT_RETRY_MIN_MS = 3_000;

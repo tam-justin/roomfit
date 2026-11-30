@@ -35,8 +35,6 @@ export interface Config {
     vertexProject: string | undefined;
     vertexLocation: string | undefined;
     geminiModel: string | undefined;
-    groqApiKey: string | undefined;
-    groqModel: string | undefined;
     /** Vertex service-account key JSON (AWS: from the `roomfit/app` secret). Unset locally: gcloud ADC. */
     serviceAccountJson: string | undefined;
   };
@@ -182,8 +180,6 @@ export function loadConfigFrom(src: ConfigSource): Config {
       vertexProject: g("VERTEX_PROJECT"),
       vertexLocation: g("VERTEX_LOCATION"),
       geminiModel: g("GEMINI_MODEL"),
-      groqApiKey: g("GROQ_API_KEY"),
-      groqModel: g("GROQ_MODEL"),
       serviceAccountJson: g("GOOGLE_SERVICE_ACCOUNT_JSON"),
     },
     aws: {

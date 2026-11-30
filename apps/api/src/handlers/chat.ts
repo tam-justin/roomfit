@@ -9,7 +9,7 @@ import { CHAT_BUDGET_MS } from "../chat/engine.js";
 import { JOB_FAILED_REPLY, JOB_MARGIN_MS, JOB_STALE_MS, LOOKUP_REPLY, productRateLimited, runProductLookup, startProductLookup } from "./product.js";
 
 /**
- * Chat (outside the VPC on AWS: the job calls Gemini/Groq). Each turn runs as a background job (kind `chat`, the
+ * Chat (outside the VPC on AWS: the job calls Gemini). Each turn runs as a background job (kind `chat`, the
  * same path as product lookups):
  * - POST /rooms/{id}/chat `{ message, baseVersion? }` stores the user's message and a running assistant turn
  *   (planned against the version the user saw), starts the job and returns `202 { turnId, state: "running" }`.

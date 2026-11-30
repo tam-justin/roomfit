@@ -406,19 +406,9 @@ describe("model output handling", () => {
 });
 
 describe("providers", () => {
-  const base = { vertexProject: "p", groqApiKey: "k", getAccessToken: async () => "t" };
+  const base = { vertexProject: "p", getAccessToken: async () => "t" };
 
-  it("Gemini throws → the Groq reply drives the command", async () => {
-    const room = bedroom();
-    const fetch = (async (input: string | URL | Request) => {
-      if (String(input).includes("aiplatform")) throw new TypeError("fetch failed");
-      return new Response(JSON.stringify({ choices: [{ message: { content: say({ command: "remove", item: "i3" }) } }] }), { status: 200 });
-    }) as typeof globalThis.fetch;
-    const out = await runChat({ room, message: "remove the desk", history: [], ai: createAiClient({ ...base, fetch }), units: "cm" });
-    expect(out.kind).toBe("preview");
-  });
-
-  it("both providers down → AiUnavailableError", async () => {
+  it("Gemini down → AiUnavailableError", async () => {
     const fetch = (async () => new Response("down", { status: 503 })) as typeof globalThis.fetch;
     await expect(runChat({ room: bedroom(), message: "remove the desk", history: [], ai: createAiClient({ ...base, fetch }), units: "cm" })).rejects.toBeInstanceOf(
       AiUnavailableError,

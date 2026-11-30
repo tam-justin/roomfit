@@ -62,14 +62,14 @@ describe("config", () => {
       async load() {
         loads++;
         await new Promise((r) => setTimeout(r, 5));
-        const env = envSource({ DATABASE_URL: "postgres://from-env/db", GROQ_API_KEY: "" });
-        const secret: Record<string, string> = { GROQ_API_KEY: "from-secret" };
+        const env = envSource({ DATABASE_URL: "postgres://from-env/db", MODAL_SCAN_KEY: "" });
+        const secret: Record<string, string> = { MODAL_SCAN_KEY: "from-secret" };
         return { get: (n) => secret[n] ?? env.get(n) };
       },
     };
     const c = await loadConfigAsync(secrets);
     expect(loads).toBe(1);
-    expect(c.ai.groqApiKey).toBe("from-secret");
+    expect(c.modal.key).toBe("from-secret");
     expect(c.databaseUrl).toBe("postgres://from-env/db");
     expect(await loadConfigAsync(envSource({ API_PORT: "9999" }))).toEqual(loadConfig({ API_PORT: "9999" }));
   });

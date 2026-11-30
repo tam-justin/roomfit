@@ -1,4 +1,4 @@
-export type AiProvider = "gemini" | "groq";
+export type AiProvider = "gemini";
 
 export interface AiMessage {
   role: "user" | "assistant";
@@ -8,15 +8,15 @@ export interface AiMessage {
 export interface AiRequest {
   system: string;
   messages: AiMessage[];
-  /** Ask for a JSON reply (Gemini responseMimeType, Groq json_object). */
+  /** Ask for a JSON reply (Gemini responseMimeType). */
   json?: boolean;
-  /** Let the model read URLs in the prompt (Gemini url_context tool). Groq can't, so it is never used for these. */
+  /** Let the model read URLs in the prompt (Gemini url_context tool). */
   urlContext?: boolean;
-  /** Let the model search the web (Gemini google_search tool). Groq can't, so it is never used for these. */
+  /** Let the model search the web (Gemini google_search tool). */
   googleSearch?: boolean;
-  /** Deadline per provider call, default 12 s. */
+  /** Deadline for the Gemini call, default 12 s. */
   timeoutMs?: number;
-  /** Gemini thinking level (`thinkingConfig.thinkingLevel`); the model's default when unset. Groq ignores it. */
+  /** Gemini thinking level (`thinkingConfig.thinkingLevel`); the model's default when unset. */
   thinking?: "low" | "medium" | "high";
 }
 
@@ -36,7 +36,7 @@ export interface AiClient {
   complete(req: AiRequest): Promise<AiReply>;
 }
 
-/** Both providers failed or neither is configured. The message never contains prompts or credentials. */
+/** Gemini failed, is switched off or isn't configured. The message never contains prompts or credentials. */
 export class AiUnavailableError extends Error {
   constructor(message = "The assistant is unavailable right now") {
     super(message);

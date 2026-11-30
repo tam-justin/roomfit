@@ -75,7 +75,7 @@ export interface SqsEvent {
 /**
  * Background jobs (not an API route): consumes the `roomfit-jobs` SQS queue (batch size 1). Each record's body is
  * `{ kind: "chat" | "product", jobId, userId, roomId }`, run by kind; the job reads its row first and does nothing
- * when it is no longer running (SQS can deliver twice). Outside the VPC (calls Gemini/Groq; reaches the database
+ * when it is no longer running (SQS can deliver twice). Outside the VPC (calls Gemini; reaches the database
  * through the internal `db` Lambda); timeout 150 s for the ~120 s chat budget. A malformed record is logged and
  * dropped; a thrown error fails the batch and SQS redelivers it (up to 3 deliveries, then `roomfit-jobs-failed`).
  * A redelivery never repeats a paid AI call: the job claims its row first, so a claimed job stops there; the

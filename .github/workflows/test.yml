@@ -1,7 +1,7 @@
 name: test
 
 # Tests only. Never deploys (the course bans automated deployment platforms; deploy by hand per the AWS plan).
-# No Modal, Gemini, Groq or AWS secrets here, so CI can't spend credit. Real scan data is never used in CI.
+# No Modal, Gemini or AWS secrets here, so CI can't spend credit. Real scan data is never used in CI.
 
 on:
   push:

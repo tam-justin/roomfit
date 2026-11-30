@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createAiClient, DbUnavailableError, GROQ_URL } from "@roomfit/adapters";
+import { createAiClient, DbUnavailableError } from "@roomfit/adapters";
 import { importScan } from "../src/importScan.js";
 import { makeTestApp, resetDb, scanAndWait, sleep, uploadedRoom, waitFor, type TestApp } from "./helpers.js";
 
@@ -91,19 +91,18 @@ describe("each switch gives the right status, saves nothing partial, and recover
     expect((await t.call("GET", `/rooms/${roomId}`, { token: user })).body.scan.attempt.state).toBe("succeeded");
   });
 
-  it("gemini: chat answers through Groq; product links fall back to a typed size; switched off, Gemini is used again", async () => {
+  it("gemini: chat says the assistant is unavailable; product links fall back to a typed size; switched off, Gemini is used again", async () => {
     const urls: string[] = [];
     const reply = '{"command":"clarify","question":"Which item do you mean?"}';
     const fetchFake = (async (url: string) => {
       urls.push(url);
-      if (url === GROQ_URL) return new Response(JSON.stringify({ choices: [{ message: { content: reply } }] }), { status: 200 });
       return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: reply }] } }] }), { status: 200 });
     }) as unknown as typeof fetch;
     let t2: TestApp | null = null;
     t2 = await makeTestApp({
       overrides: {
         ai: (scope) =>
-          createAiClient({ vertexProject: "p", groqApiKey: "g", getAccessToken: async () => "tok", fetch: fetchFake, isFailing: (p) => t2!.failures.isOn(p, { userId: scope.userId }) }),
+          createAiClient({ vertexProject: "p", getAccessToken: async () => "tok", fetch: fetchFake, isFailing: (p) => t2!.failures.isOn(p, { userId: scope.userId }) }),
       },
     });
     try {
@@ -115,18 +114,15 @@ describe("each switch gives the right status, saves nothing partial, and recover
         await t2!.app.deps.tasks.wait(String(r.body.turnId));
         return (await t2!.call("GET", `/rooms/${id}/chat/${r.body.turnId}`, { token: user })).body.reply;
       };
-      expect((await askChat()).kind).toBe("clarify");
-      expect(urls.length).toBeGreaterThan(0);
-      expect(urls.every((u) => u === GROQ_URL)).toBe(true);
+      expect(await askChat()).toMatchObject({ kind: "error", code: "ai_unavailable" });
       const product = await t2.call("POST", `/rooms/${id}/product`, { token: user, body: { url: "https://www.ikea.com/us/en/p/desk-123/" } });
       expect(product.status).toBe(202);
       await t2.app.deps.tasks.wait(product.body.lookupId);
       const polled = await t2.call("GET", `/rooms/${id}/product/${product.body.lookupId}`, { token: user });
       expect(polled.body).toMatchObject({ state: "failed", result: { ok: false, code: "needs_typed_size", canPaste: true } });
-      expect(urls.every((u) => u === GROQ_URL)).toBe(true); // URL-context requests never fall back to Groq
+      expect(urls).toHaveLength(0); // the switch skips Vertex: no model call at all
 
       await set({ name: "gemini", scope: `user:${userId}`, on: false });
-      urls.length = 0;
       expect((await askChat()).kind).toBe("clarify");
       expect(urls[0]).toContain("aiplatform");
       await t2.call("DELETE", `/rooms/${id}`, { token: user });

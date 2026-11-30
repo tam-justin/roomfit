@@ -41,17 +41,16 @@ describe("Secrets Manager config source", () => {
   it("reads roomfit/app once; secret keys win over env, env fills the rest", async () => {
     const asked: string[] = [];
     const src = createSecretsManagerSource({
-      env: { ...OUTSIDE, TURNSTILE_SECRET: "", GROQ_API_KEY: "from-env", WEB_ORIGIN: "https://roomfit.app" },
+      env: { ...OUTSIDE, TURNSTILE_SECRET: "", MODAL_SCAN_KEY: "from-env", WEB_ORIGIN: "https://roomfit.app" },
       getSecretString: async (id) => {
         asked.push(id);
-        return JSON.stringify({ TURNSTILE_SECRET: "0x4-secret", GROQ_API_KEY: "from-secret", MODAL_SCAN_KEY: "mk", GOOGLE_SERVICE_ACCOUNT_JSON: '{"type":"service_account"}' });
+        return JSON.stringify({ TURNSTILE_SECRET: "0x4-secret", MODAL_SCAN_KEY: "from-secret", GOOGLE_SERVICE_ACCOUNT_JSON: '{"type":"service_account"}' });
       },
     });
     const config = await loadConfigAsync(src);
     expect(asked).toEqual(["roomfit/app"]);
     expect(config.turnstile.secret).toBe("0x4-secret");
-    expect(config.ai.groqApiKey).toBe("from-secret");
-    expect(config.modal.key).toBe("mk");
+    expect(config.modal.key).toBe("from-secret");
     expect(config.ai.serviceAccountJson).toBe('{"type":"service_account"}');
     expect(config.webOrigin).toBe("https://roomfit.app");
   });
@@ -86,9 +85,9 @@ describe("Secrets Manager config source", () => {
   });
 
   it("defaultConfigSource is plain env locally", async () => {
-    const c = await loadConfigAsync(defaultConfigSource({ RUNTIME: "local", GROQ_API_KEY: "g" }));
+    const c = await loadConfigAsync(defaultConfigSource({ RUNTIME: "local", MODAL_SCAN_KEY: "g" }));
     expect(c.runtime).toBe("local");
-    expect(c.ai.groqApiKey).toBe("g");
+    expect(c.modal.key).toBe("g");
   });
 });
 

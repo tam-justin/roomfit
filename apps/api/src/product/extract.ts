@@ -287,7 +287,7 @@ export function readPastedByCode(text: string): ProductResult | null {
 
 /**
  * Read a size from text the user pasted (a product title or "Product details"/"Dimensions" section). Code parses
- * the usual layouts first; only when it can't does a model read the text (no tools, so Groq may answer).
+ * the usual layouts first; only when it can't does a model read the text (no tools).
  */
 export async function extractProductText(text: string, deps: PasteDeps): Promise<ProductResult> {
   const byCode = readPastedByCode(text);

@@ -84,7 +84,7 @@ export function createRuntime(config: Config, overrides: RuntimeOverrides = {}):
         ? createModalAwsWorker({ url: config.modal.url, key: config.modal.key, storage, failures, inVpc })
         : createModalLocalWorker({ ...config.modal, storage, failures })),
     ai,
-    aiConfigured: Boolean(config.ai.vertexProject || config.ai.groqApiKey),
+    aiConfigured: Boolean(config.ai.vertexProject),
     createWorkflow: (steps, timing) =>
       aws ? createStepFunctionsWorkflow({ stateMachineArn: config.aws.stateMachineArn, steps, log }) : createLocalWorkflow({ steps, log, timing }),
     createTasks: overrides.createTasks ?? ((handlers) => (aws ? createQueueTasks({ queueUrl: config.aws.jobsQueueUrl }) : createLocalTasks({ handlers, log }))),
