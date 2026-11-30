@@ -1,4 +1,4 @@
-import { Component, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, Fragment, Suspense, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { Box } from "lucide-react";
 import { Canvas, useFrame, type ThreeEvent } from "@react-three/fiber";
 import { ContactShadows, Line, OrbitControls, useGLTF } from "@react-three/drei";
@@ -24,7 +24,9 @@ import {
   type DoorParts,
   type V,
 } from "../../lib/roomGeometry";
+import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/utils";
+import { hasWebGL } from "./webgl";
 import { MODEL_FILES, MODEL_YAW, modelUrl } from "./models";
 import type { Candidate } from "../plan/FloorPlan";
 
@@ -44,6 +46,8 @@ export interface Room3DProps {
   candidates?: Candidate[];
   /** Door leaves open (~70°, default) or shut in their frames. */
   doorsOpen?: boolean;
+  /** Told when the scene fails to show (false) and when Try again brings it back (true). */
+  onShownChange?: (shown: boolean) => void;
 }
 
 const WALL_T = 0.1;
@@ -57,7 +61,7 @@ const PALETTE = {
 /** Floor point (+ height) → three.js position. */
 const to3 = (p: V, h = 0): [number, number, number] => [p[0], h, -p[1]];
 
-export default function Room3D({ room, selectedId = null, onSelect, theme, className, itemLevels, candidates, doorsOpen = true }: Room3DProps) {
+export default function Room3D({ room, selectedId = null, onSelect, theme, className, itemLevels, candidates, doorsOpen = true, onShownChange }: Room3DProps) {
   const colors = PALETTE[theme];
   const b = useMemo(() => roomBounds(room), [room]);
   // Beds with a headboard item right behind their head end are drawn without the model's own headboard.
@@ -76,14 +80,18 @@ export default function Room3D({ room, selectedId = null, onSelect, theme, class
   const elev = (55 * Math.PI) / 180;
   const camPos: [number, number, number] = [cx, distance * Math.sin(elev), -cy + distance * Math.cos(elev)];
 
-  const [webgl] = useState(hasWebGL);
-  const noWebGL = <NoWebGL className={className} />;
-  if (!webgl) return noWebGL;
+  if (!hasWebGL()) {
+    return (
+      <div className={cn("grid place-items-center bg-[var(--plan-bg)] p-6", className)} data-testid="room-3d">
+        <ViewMessage title="3D view needs WebGL, which this browser has turned off." detail="The floor plan still works: switch back to Plan." />
+      </div>
+    );
+  }
 
   return (
     <div className={className} data-testid="room-3d">
-      {/* Creating the WebGL context can still fail after the check (lost GPU, blocked context): keep the page alive. */}
-      <ModelBoundary fallback={noWebGL}>
+      {/* Anything that breaks the scene (a lost GPU, a blocked context, a bad model) keeps the page alive. */}
+      <SceneBoundary onShownChange={onShownChange}>
         <Canvas
           shadows
           dpr={[1, 2]}
@@ -128,31 +136,50 @@ export default function Room3D({ room, selectedId = null, onSelect, theme, class
             maxPolarAngle={Math.PI / 2.1}
           />
         </Canvas>
-      </ModelBoundary>
+      </SceneBoundary>
     </div>
   );
 }
 
-/** Whether this browser can create a WebGL context at all (some turn it off, or block it on old GPUs). */
-function hasWebGL(): boolean {
-  try {
-    const canvas = document.createElement("canvas");
-    return Boolean(canvas.getContext("webgl2") ?? canvas.getContext("webgl"));
-  } catch {
-    return false;
-  }
-}
-
-function NoWebGL({ className }: { className?: string }) {
+function ViewMessage({ title, detail, children }: { title: string; detail: string; children?: ReactNode }) {
   return (
-    <div className={cn("grid place-items-center bg-[var(--plan-bg)] p-6", className)} data-testid="room-3d">
-      <div role="status" className="grid max-w-sm justify-items-center gap-2 text-center">
-        <Box className="size-6 text-muted-foreground" aria-hidden />
-        <p className="text-base font-medium">3D view needs WebGL, which this browser has turned off.</p>
-        <p className="text-sm text-muted-foreground">The floor plan still works: switch back to Plan.</p>
-      </div>
+    <div className="grid max-w-sm justify-items-center gap-2 text-center">
+      <Box className="size-6 text-muted-foreground" aria-hidden />
+      <p className="text-base font-medium">{title}</p>
+      <p className="text-sm text-muted-foreground">{detail}</p>
+      {children}
     </div>
   );
+}
+
+/** The scene's error boundary: says the 3D view couldn't be shown, logs why, and Try again remounts it. */
+class SceneBoundary extends Component<{ children: ReactNode; onShownChange?: (shown: boolean) => void }, { failed: boolean; attempt: number }> {
+  state = { failed: false, attempt: 0 };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  componentDidCatch(error: unknown) {
+    console.error("3D view failed", error);
+    this.props.onShownChange?.(false);
+  }
+  render() {
+    if (!this.state.failed) return <Fragment key={this.state.attempt}>{this.props.children}</Fragment>;
+    return (
+      <div className="grid size-full place-items-center bg-[var(--plan-bg)] p-6">
+        <ViewMessage title="Couldn't show the 3D view." detail="The floor plan still works.">
+          <Button
+            size="sm"
+            onClick={() => {
+              this.setState((s) => ({ failed: false, attempt: s.attempt + 1 }));
+              this.props.onShownChange?.(true);
+            }}
+          >
+            Try again
+          </Button>
+        </ViewMessage>
+      </div>
+    );
+  }
 }
 
 function Floor({ room, color }: { room: Room; color: string }) {

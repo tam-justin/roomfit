@@ -71,6 +71,7 @@ import { ChatPanel } from "./ChatPanel";
 import { ReviewBanner } from "./ReviewBanner";
 import { CorrectSizeDialog, initialSizeDraft, RoomScaleNote, type SizeDraft } from "./CorrectSize";
 import { DoorsToggle, useDoorsOpen } from "../view3d/DoorsToggle";
+import { hasWebGL } from "../view3d/webgl";
 
 const Room3D = lazy(() => import("../view3d/Room3D"));
 
@@ -178,6 +179,9 @@ function WorkspaceInner({
   const isPhone = useMediaQuery("(max-width: 767px)");
   const readOnly = Boolean(readOnlyProp) || isPhone;
   const [view, setView] = useState<"plan" | "3d">("plan");
+  // False while the 3D scene failed to show (its message replaces it); the 3D-only hint and toggle hide then too.
+  const [sceneShown, setSceneShown] = useState(true);
+  const show3dControls = view === "3d" && sceneShown && hasWebGL();
   const [doorsOpen, setDoorsOpen] = useDoorsOpen();
   const [tool, setTool] = useState<Tool>("items");
   const [wallId, setWallId] = useState<string | null>(null);
@@ -690,12 +694,13 @@ function WorkspaceInner({
                 itemLevels={levels}
                 candidates={candidates}
                 doorsOpen={doorsOpen}
+                onShownChange={setSceneShown}
                 className="size-full"
               />
             </Suspense>
           )}
 
-          {view === "3d" && room.doors.length > 0 && (
+          {show3dControls && room.doors.length > 0 && (
             <div className="absolute right-3 top-3">
               <DoorsToggle open={doorsOpen} onOpenChange={setDoorsOpen} />
             </div>
@@ -738,7 +743,7 @@ function WorkspaceInner({
             </p>
           )}
 
-          {view === "3d" && (
+          {show3dControls && (
             <p className="pointer-events-none absolute bottom-3 left-3 rounded-md bg-surface/90 px-2 py-1 text-xs text-muted-foreground shadow-pop">
               Drag to orbit, scroll to zoom, click furniture to select it
             </p>
