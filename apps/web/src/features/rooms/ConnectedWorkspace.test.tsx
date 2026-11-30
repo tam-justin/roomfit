@@ -603,6 +603,30 @@ describe("room workspace wired to the API", () => {
       expect(within(panel).getByLabelText("Name")).toHaveValue("MALM Desk");
     });
 
+    it("a new lookup clears the previous product's sizes and spots, and a lookup without a size leaves them clear", async () => {
+      const { user } = open({
+        [`POST /rooms/${ID}/product`]: ({ body }) =>
+          body.url.includes("malm")
+            ? { state: "done", result: MALM }
+            : { state: "failed", result: { ok: false, code: "needs_typed_size", reason: "This store isn't supported yet — type the size instead." } },
+      });
+      const panel = await openFit(user);
+      const link = within(panel).getByLabelText("Paste a product link");
+      await user.type(link, "https://www.ikea.com/us/en/p/malm-desk");
+      await user.click(within(panel).getByRole("button", { name: "Read size" }));
+      await user.click(await within(panel).findByRole("button", { name: "Use these sizes" }));
+      await user.click(within(panel).getByRole("button", { name: "Find spots" }));
+      // "Fit results" is a region with spots, a status when nothing fits.
+      expect(await within(panel).findByLabelText("Fit results")).toBeInTheDocument();
+
+      await user.clear(link);
+      await user.type(link, "https://example.com/sofa");
+      await user.click(within(panel).getByRole("button", { name: "Read size" }));
+      expect(await within(panel).findByText("This store isn't supported yet — type the size instead.")).toBeInTheDocument();
+      expect(within(panel).queryByLabelText("Fit results")).toBeNull();
+      for (const field of ["Name", "Width", "Depth", "Height"]) expect(within(panel).getByLabelText(field)).toHaveValue("");
+    });
+
     it("needs_typed_size explains and focuses the typed fields", async () => {
       const { user } = open({
         [`POST /rooms/${ID}/product`]: { state: "failed", result: { ok: false, code: "needs_typed_size", reason: "This store isn't supported yet — type the size instead." } },

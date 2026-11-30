@@ -77,6 +77,24 @@ test.describe("F4: product link → web search → paste details → typed size"
     await findSpots(page);
   });
 
+  test("a new link clears the previous product's name, sizes and spots; a lookup with no size leaves them empty", async ({ page }) => {
+    await readLink(page, FOUND);
+    await panel(page).getByRole("status", { name: "Product size" }).getByRole("button", { name: "Use these sizes" }).click();
+    await expect(sizeForm(page).getByLabel("Name")).toHaveValue("E2E bookcase");
+    await findSpots(page);
+
+    const final = readLink(page, UNKNOWN);
+    // As soon as the new lookup starts, the earlier item's spots and form are gone.
+    await expect(panel(page).getByLabel("Fit results")).toHaveCount(0);
+    await expect(sizeForm(page).getByLabel("Name")).toHaveValue("");
+    await final;
+    await expect(panel(page).getByText(NOT_FOUND_REASON)).toBeVisible();
+    await expect(panel(page).getByLabel("Fit results")).toHaveCount(0);
+    await expect(panel(page).getByTestId("fit-spot")).toHaveCount(0);
+    for (const field of ["Name", "Width", "Depth", "Height"]) await expect(sizeForm(page).getByLabel(field)).toHaveValue("");
+    await expect(page.getByTestId("candidate")).toHaveCount(0);
+  });
+
   test("when the web search finds nothing, a typed size still finds spots", async ({ page }) => {
     await readLink(page, UNKNOWN);
     await expect(panel(page).getByText(NOT_FOUND_REASON)).toBeVisible();

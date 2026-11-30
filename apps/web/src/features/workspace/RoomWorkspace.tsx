@@ -107,8 +107,11 @@ export interface RoomWorkspaceProps {
   headerActions?: ReactNode;
   /** Replaces the built-in assistant panel (the connected room page feeds messages). */
   renderChat?: (props: { onClose: () => void }) => ReactNode;
-  /** "Will it fit" size source (e.g. product link); `fill` puts a size into the typed fields. */
-  renderFitSizeSource?: (fill: (draft: FitDraft) => void) => ReactNode;
+  /**
+   * "Will it fit" size source (e.g. product link). `fill` puts a size into the typed fields; `clear` empties them.
+   * Both drop the spots found for the previous size, which no longer describe what the form shows.
+   */
+  renderFitSizeSource?: (fill: (draft: FitDraft) => void, clear: () => void) => ReactNode;
   /** Imperative access for the connected page: load a server layout, mark saved, place an item, flash items. */
   handleRef?: Ref<WorkspaceHandle>;
   /** Told whenever unsaved local edits appear or go away. */
@@ -410,6 +413,13 @@ function WorkspaceInner({
     dispatch({ type: "addItem", item: makeItem(type, center, room.items.map((i) => i.id)) });
     openTool("items");
     setView("plan");
+  };
+
+  // A size from elsewhere (a product link) replaces the form; the spots shown were for the previous item.
+  const fillFit = (d: FitDraft) => {
+    setFitDraft(d);
+    fit.reset();
+    setActiveSpot(null);
   };
 
   const placeSpot = (spot: Spot, request: FitRequest) => {
@@ -814,7 +824,7 @@ function WorkspaceInner({
                 onActiveSpotChange={setActiveSpot}
                 draft={fitDraft}
                 onDraftChange={setFitDraft}
-                sizeSource={renderFitSizeSource?.(setFitDraft)}
+                sizeSource={renderFitSizeSource?.(fillFit, () => fillFit(EMPTY_FIT_DRAFT))}
               />
             ) : (
               <Inspector

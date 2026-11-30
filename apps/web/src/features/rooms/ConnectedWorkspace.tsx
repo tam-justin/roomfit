@@ -255,8 +255,8 @@ export function ConnectedWorkspace({ detail }: { detail: RoomDetail & { layout: 
             />
           </>
         }
-        renderFitSizeSource={(fill) => (
-          <ProductLinkField roomId={roomId} units={units} fill={fill} request={productRequest} onRequestHandled={clearProductRequest} />
+        renderFitSizeSource={(fill, clear) => (
+          <ProductLinkField roomId={roomId} units={units} fill={fill} clear={clear} request={productRequest} onRequestHandled={clearProductRequest} />
         )}
         renderChat={({ onClose }) => <ChatPanel onClose={onClose} onSend={chat.send} messages={chat.bubbles} busy={chat.busy} notice={chat.notice} />}
       />
