@@ -158,7 +158,7 @@ function RoomCard({ room }: { room: RoomSummary }) {
   const status = STATUS[room.status] ?? STATUS.ready;
   const step = useScanStep(room);
   const created = new Date(room.createdAt);
-  const label = room.status === "scanning" && step ? `Scanning: ${STEP_SHORT[step]}` : status.label;
+  const label = room.status === "scanning" && step ? `Scanning · ${STEP_SHORT[step]}` : status.label;
   return (
     <Card className="group relative overflow-hidden transition-colors hover:border-input" data-testid="room-card">
       <div className="aspect-[4/3] bg-[var(--plan-bg)] p-3">

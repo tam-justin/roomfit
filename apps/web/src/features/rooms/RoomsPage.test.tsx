@@ -45,7 +45,7 @@ describe("rooms dashboard", () => {
     expect(cards).toHaveLength(4);
     expect(cards[0]!.querySelector("img")).toHaveAttribute("src", "http://storage.local/thumb.png?sig=1");
     expect(within(cards[0]!).queryByTestId("room-status")).toBeNull();
-    expect(await within(cards[1]!).findByText("Scanning: walls")).toBeInTheDocument();
+    expect(await within(cards[1]!).findByText("Scanning · Finding the walls")).toBeInTheDocument();
     expect(within(cards[2]!).getByText("Needs review")).toBeInTheDocument();
     expect(within(cards[3]!).getByText("Scan failed")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Scan a room/ })).toBeInTheDocument();
