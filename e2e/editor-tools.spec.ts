@@ -313,6 +313,50 @@ test.describe("E9: leaving with unsaved changes", () => {
   });
 });
 
+test.describe("E18: picking something else on the plan while a field has unfinished typing", () => {
+  /** Clicks the middle of an SVG element on the plan (its hit stroke; a straight line's box can be 0 px tall). */
+  async function clickMiddle(page: Page, selector: string) {
+    const box = (await page.locator(selector).boundingBox())!;
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  }
+
+  test("a size typed for one item is never written to the item clicked next", async ({ page, request }) => {
+    const { detail } = await editorRoom(page, request, "e18item");
+    const desk = itemNamed(detail.layout!, "Desk");
+    const bed = itemNamed(detail.layout!, "Bed");
+    await itemShape(page, desk.id).focus();
+    await expect(inspector(page).getByRole("heading", { name: "Desk" })).toBeVisible();
+    const width = inspector(page).getByLabel("Width");
+    // The bed is 152 cm wide.
+    const bedWidthBefore = "5′ 0″";
+    await width.fill("150 cm");
+    await clickMiddle(page, `[data-testid="item"][data-item-id="${bed.id}"]`);
+    await expect(inspector(page).getByRole("heading", { name: "Bed" })).toBeVisible();
+    await expect(inspector(page).getByLabel("Width")).toHaveValue(bedWidthBefore);
+    // The typing went to the desk it was meant for (committed as it lost focus) or was dropped, never elsewhere.
+    await itemShape(page, desk.id).focus();
+    await expect(inspector(page).getByRole("heading", { name: "Desk" })).toBeVisible();
+    await expect(inspector(page).getByLabel("Width")).toHaveValue(/^(3′ 11″|4′ 11″)$/);
+  });
+
+  test("a wall length typed for one wall is never written to the wall clicked next", async ({ page, request }) => {
+    await editorRoom(page, request, "e18wall");
+    await page.getByRole("button", { name: "Fix walls" }).click();
+    const details = page.getByRole("complementary", { name: "Wall details" });
+    const wallButton = (n: number) => details.getByRole("list", { name: "Walls" }).getByRole("button", { name: new RegExp(`^Wall ${n}\\b`) });
+    const wall3Before = (await wallButton(3).textContent())!;
+    const wall1Before = (await wallButton(1).textContent())!;
+    await wallButton(1).click();
+    await details.getByLabel("Length").fill("500 cm");
+    // Wall 3 (w2) is selected on pointer-down, before the field loses focus.
+    await clickMiddle(page, '[data-testid="wall"][data-wall-id="w2"] line[role="button"]');
+    await expect(details.getByRole("region", { name: "Wall 3" })).toBeVisible();
+    await expect(wallButton(3)).toHaveText(wall3Before);
+    await expect(wallButton(1)).toHaveText(wall1Before);
+    await expect(saveButton(page)).toBeDisabled();
+  });
+});
+
 test.describe("E10: units", () => {
   test("switching to centimetres changes the labels, is saved to the account and comes back on another device", async ({ page, request, browser }) => {
     const { email, token } = await editorRoom(page, request, "e10");

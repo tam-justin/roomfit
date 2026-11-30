@@ -101,8 +101,10 @@ export function WallInspector({
             </p>
           )}
 
+          {/* Keyed by wall: picking another wall on the plan (selected on pointer-down, before the field's blur) must
+              never commit a typed length to the newly selected wall; the unfinished typing is dropped instead. */}
           {wall && ends && (
-            <section aria-label={`Wall ${index + 1}`} className="grid gap-4 rounded-lg border border-border p-3">
+            <section key={wall.id} aria-label={`Wall ${index + 1}`} className="grid gap-4 rounded-lg border border-border p-3">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold">Wall {index + 1}</h3>
                 <span className="flex gap-1">
