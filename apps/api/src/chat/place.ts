@@ -1,4 +1,4 @@
-import type { Item, Vec2, Wall } from "@roomfit/schema";
+import type { Item, Room, Vec2, Wall } from "@roomfit/schema";
 import {
   add,
   convexOverlap,
@@ -24,8 +24,9 @@ import {
 import { blocking, cap, finish, issues, placeItem, type Issue } from "./checks.js";
 import type { Relation, Side } from "./commands.js";
 import { backWallId, castRay, itemPlace, the, wallFrame } from "./describe.js";
+import { openingName, wallName } from "./names.js";
 import type { ChatOutcome } from "./engine.js";
-import { listOptions, resolveRef, type RefKind } from "./resolve.js";
+import { listOptions, notFoundText, resolveRef, type RefKind } from "./resolve.js";
 
 /** How far "next to" may be (gap between footprints). */
 export const NEXT_TO_GAP = 0.6;
@@ -85,7 +86,7 @@ function target(ctx: RoomContext, kind: RefKind, id: string): Target {
   if (kind === "wall") {
     const w = room.walls.find((x) => x.id === id)!;
     const fr = wallFrame(ctx, w);
-    return { kind, id, name: `wall ${id}`, wall: w, center: fr.center, u: fr.u, n: fr.n, width: dist(w.a, w.b), poly: [w.a, w.b], item: null };
+    return { kind, id, name: wallName(room, id), wall: w, center: fr.center, u: fr.u, n: fr.n, width: dist(w.a, w.b), poly: [w.a, w.b], item: null };
   }
   const door = kind === "door" ? room.doors.find((d) => d.id === id)! : null;
   const win = kind === "window" ? room.windows.find((w) => w.id === id)! : null;
@@ -96,7 +97,7 @@ function target(ctx: RoomContext, kind: RefKind, id: string): Target {
   return {
     kind,
     id,
-    name: door ? "the door" : `the ${win!.kind}`,
+    name: openingName(room, id),
     wall: fr.wall,
     center: fr.center,
     u: fr.u,
@@ -255,7 +256,7 @@ function buildGoal(ctx: RoomContext, item: Item, relation: Relation, t: Target |
     // A window: centred on it. A plain wall: keep the item's position along the wall as far as possible.
     const anchor = isWindow ? t.center : add(t.center, scale(t.u, dot(sub(item.center, t.center), t.u)));
     return {
-      label: isWindow ? `${rel === "under" ? "under" : "against the wall by"} ${t.name}` : `against wall ${wall.id}`,
+      label: isWindow ? `${rel === "under" ? "under" : "against the wall by"} ${t.name}` : `against ${wallName(room, wall.id)}`,
       accept: (f) => {
         if (backWallId(room, f) !== wall.id) return false;
         if (!isWindow) return true;
@@ -361,6 +362,19 @@ function blockedReasons(ctx: RoomContext, item: Item, goal: Goal, fitFailure: st
   return reasons;
 }
 
+/** What a target can be, by the names users see: "You can name a piece of furniture, the door, window 1 to window 2 or a wall (wall 1 to wall 4)." */
+function placesYouCanName(room: Room): string {
+  const parts = ["a piece of furniture"];
+  for (const kind of ["door", "window", "mirror"] as const) {
+    const list = kind === "door" ? room.doors : room.windows.filter((w) => w.kind === kind);
+    if (list.length === 1) parts.push(`the ${kind}`);
+    else if (list.length === 2) parts.push(`${kind} 1 or ${kind} 2`);
+    else if (list.length > 2) parts.push(`${kind} 1 to ${kind} ${list.length}`);
+  }
+  if (room.walls.length) parts.push(`a wall (wall 1 to wall ${room.walls.length})`);
+  return `You can name ${listOptions(parts)}.`;
+}
+
 /**
  * move(item, to) / place_near(item, target, side): resolve the target, collect placements that satisfy the checks
  * (findSpots' spots for the item's own size with the item left out, plus positions slid along the target wall or
@@ -385,7 +399,7 @@ export function relocate(
         reply:
           r.reason === "ambiguous"
             ? `Where exactly: ${listOptions(r.options)}?`
-            : `I couldn't find "${targetText}" in this room. Could you name a piece of furniture, a door, a window or a wall?`,
+            : `I couldn't find ${notFoundText(targetText)} in this room. ${placesYouCanName(room)}`,
       };
     }
     if (r.id === item.id) return { kind: "clarify", reply: `Where should ${the(item)} go? Please name somewhere other than itself.` };

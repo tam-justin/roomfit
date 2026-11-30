@@ -5,6 +5,7 @@ import type { Deps } from "../deps.js";
 import { apiHandler, notFound } from "../http.js";
 import { attemptResultKey } from "../keys.js";
 import { attemptView } from "../views.js";
+import { scanQuota, scanQuotaError } from "./quota.js";
 
 /**
  * POST /rooms/{id}/scan — owner only.
@@ -26,10 +27,7 @@ const unquote = (e: string | undefined) => (e ?? "").replace(/^W\//, "").replace
 export function makeStartScan(deps: Deps) {
   const { repo, storage, config } = deps;
 
-  const quotaError = (kind: "quota_user" | "quota_global", isAdmin: boolean) =>
-    kind === "quota_user"
-      ? new AppError(429, "scan_quota", `You've used today's ${isAdmin ? config.limits.adminDailyScans : config.limits.userDailyScans} scans. Try again tomorrow (UTC).`)
-      : new AppError(429, "global_scan_quota", "Roomfit has reached today's scan limit. Try again tomorrow (UTC).");
+  const quotaError = (kind: "quota_user" | "quota_global", isAdmin: boolean) => scanQuotaError(config, kind, isAdmin);
 
   const launch = async (a: AttemptRow) => {
     const state = { attemptId: a.id, roomId: a.roomId, userId: a.userId, resultKey: a.resultKey ?? attemptResultKey(a.roomId, a.id), createdAt: a.createdAt };
@@ -50,7 +48,7 @@ export function makeStartScan(deps: Deps) {
     const body = req.body(Body);
     const key = body.idempotencyKey ?? header(req.event, "idempotency-key");
     if (!key || !/^[A-Za-z0-9_-]{8,100}$/.test(key)) throw new AppError(400, "invalid_request", "idempotencyKey is required (8-100 letters, digits, - or _).");
-    const quota = { user: user.isAdmin ? config.limits.adminDailyScans : config.limits.userDailyScans, global: config.limits.globalDailyScans };
+    const quota = scanQuota(config, user.isAdmin);
 
     const prior = await repo.findAttemptByKey({ userId: user.userId, roomId, idempotencyKey: key });
     if (prior) return accepted(prior, 200);

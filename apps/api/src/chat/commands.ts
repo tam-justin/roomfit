@@ -1,7 +1,8 @@
 import { z } from "zod";
 
 /**
- * The only commands the chat model may return. The model picks one and names things by the IDs it was given;
+ * The only commands the chat model may return. The model picks one and names things (item IDs; walls, doors,
+ * windows and mirrors by their listed names, e.g. "wall 2");
  * code resolves the references, computes positions and checks the result.
  */
 

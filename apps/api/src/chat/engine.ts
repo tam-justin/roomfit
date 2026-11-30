@@ -3,9 +3,9 @@ import type { Item, Room } from "@roomfit/schema";
 import { findSpots, formatArea, formatLength, normalizeAngle, roomContext, walkway, type RoomContext, type Units } from "@roomfit/geometry";
 import { added, finish, issues, placeItem } from "./checks.js";
 import { parseCommand, type ChatCommand, type Relation } from "./commands.js";
-import { itemPlace, sizeText, systemPrompt, the } from "./describe.js";
+import { itemPlace, nameIds, sizeText, systemPrompt, the } from "./describe.js";
 import { relocate } from "./place.js";
-import { DEFAULT_HEIGHT, extractSize, listOptions, MAX_SIDE, MIN_SIDE, resolveRef } from "./resolve.js";
+import { DEFAULT_HEIGHT, extractSize, listOptions, MAX_SIDE, MIN_SIDE, notFoundText, resolveRef } from "./resolve.js";
 
 export interface ChatInput {
   room: Room;
@@ -54,7 +54,8 @@ const NOT_UNDERSTOOD =
   'Sorry, I didn\'t catch that. Could you say it another way? For example "move the desk under the window" or "will a 180 x 90 x 85 cm sofa fit?"';
 
 /**
- * One chat turn. The model only picks a command and names things by ID; code resolves the references,
+ * One chat turn. The model only picks a command and names things (item IDs; walls, doors and windows by the names
+ * users see); code resolves the references,
  * computes positions with the geometry checks, and refuses only what can't physically go there or would block a door
  * (other new problems are named in the reply).
  * Throws AiUnavailableError (from the AI client) when no model is reachable.
@@ -94,11 +95,11 @@ export async function runChat(input: ChatInput): Promise<ChatOutcome> {
 export function execute(ctx: RoomContext, cmd: ChatCommand, message: string, units: Units): ChatOutcome {
   switch (cmd.command) {
     case "clarify":
-      return { kind: "clarify", reply: cmd.question };
+      return { kind: "clarify", reply: nameIds(ctx.room, cmd.question) };
     case "answer":
       // Fit questions are answered by findSpots only, never by the model's own guess.
       if (extractSize(message, units)) return findSpotTurn(ctx, { command: "find_spot", size: message, name: null }, message, units);
-      return { kind: "answer", reply: cmd.text };
+      return { kind: "answer", reply: nameIds(ctx.room, cmd.text) };
     case "find_spot":
       return findSpotTurn(ctx, cmd, message, units);
     case "suggest_layout":
@@ -135,7 +136,7 @@ function resolveItem(room: Room, text: string): { item: Item } | { clarify: stri
   if (r.reason === "ambiguous") return { clarify: `Which one do you mean: ${listOptions(r.options)}?` };
   return {
     clarify: room.items.length
-      ? `I couldn't find "${text}" in this room. The furniture here is: ${listOptions(r.options)}. Which one did you mean?`
+      ? `I couldn't find ${notFoundText(text)} in this room. The furniture here is: ${listOptions(r.options)}. Which one did you mean?`
       : "There's no furniture in this room yet.",
   };
 }

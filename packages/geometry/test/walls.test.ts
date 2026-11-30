@@ -62,7 +62,14 @@ describe("fix walls", () => {
     expect(r.doors.map((d) => d.wall_id)).toEqual(["w1", "w1-2", "w1-2"]);
     expect(r.doors[0]!.center).toEqual([1, 0]);
     expect(r.items[0]!.back_wall_id).toBe("w1-2");
-    expect(r.review.some((x) => x.includes("d3"))).toBe(true);
+    // d3 straddles the new corner. The stored reason names no IDs and no wall/door numbers, which a later split
+    // or added opening would make wrong.
+    expect(r.review).toEqual(["A door sits across the corner you added by splitting a wall; check which wall it belongs to"]);
+    const later = splitWall(splitWall(r, "w3", 1), "w1-2", 1);
+    expect(later.review[0]).toBe(r.review[0]);
+    // Two doors across the same new corner: one line, not the same line twice.
+    const two = splitWall(rectRoom(4, 3, { doors: [door("d3", "w1", [2.1, 0], 0.6), door("d4", "w1", [1.9, 0], 0.6)] }), "w1", 2);
+    expect(two.review).toEqual(["A door sits across the corner you added by splitting a wall; check which wall it belongs to"]);
     expect(buildBoundary(r.walls).closed).toBe(true);
     // Dragging the new corner outwards keeps the loop closed and the door on the second part moves with it.
     const r2 = moveCorner(r, { wallId: "w1", end: "b" }, [2, -0.5]);

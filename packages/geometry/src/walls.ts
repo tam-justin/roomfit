@@ -189,17 +189,16 @@ export function splitWall(room: Room, wallId: string, at?: number, newId?: strin
   const second: Wall = { ...base, id: id2, a: [p[0], p[1]], origin: "user" };
   next.walls.splice(idx, 1, first, second);
   const along = (c: Vec2) => dot(sub(c, w.a), u);
-  for (const [label, list] of [
-    ["Door", next.doors],
-    ["Window", next.windows],
-  ] as const) {
-    for (const op of list) {
-      if (op.wall_id !== wallId) continue;
-      const s = along(op.center);
-      if (s > t) op.wall_id = id2;
-      if (Math.abs(s - t) < op.width / 2) {
-        next.review.push(`${label} ${op.id} sits across the new corner on wall ${wallId}; check which wall it belongs to`);
-      }
+  for (const op of [...next.doors, ...next.windows]) {
+    if (op.wall_id !== wallId) continue;
+    const s = along(op.center);
+    if (s > t) op.wall_id = id2;
+    if (Math.abs(s - t) < op.width / 2) {
+      // Stored for good in room.review, so no IDs (users never see them) and no wall or door numbers (a later split
+      // or an added opening renumbers them): the kind and the corner stay true.
+      const kind = "kind" in op ? op.kind : "door";
+      const reason = `A ${kind} sits across the corner you added by splitting a wall; check which wall it belongs to`;
+      if (!next.review.includes(reason)) next.review.push(reason);
     }
   }
   for (const it of next.items) {
