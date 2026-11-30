@@ -6,6 +6,7 @@ import { SAMPLE_ROOMS } from "../../dev/sampleRooms";
 import type { RoomDetail } from "../../data/types";
 import { apiError, mockApi, renderApp, signIn } from "../../test/api";
 import { lookupPolling } from "../fit/productLookup";
+import { toast as sonner } from "../../components/ui/sonner";
 import { RoomPage } from "./RoomPage";
 
 const ID = "66666666-6666-4666-8666-666666666666";
@@ -75,6 +76,19 @@ describe("room workspace wired to the API", () => {
     fireEvent.keyDown(window, { key: "s", ctrlKey: true });
     await waitFor(() => expect(api.called(`PUT /rooms/${ID}/layout`)).toHaveLength(2));
     expect(api.called(`PUT /rooms/${ID}/layout`)[1]!.body.baseVersion).toBe(4);
+  });
+
+  it("a save refused with 401 says the session ended, with no Try again", async () => {
+    const { user } = open({ [`PUT /rooms/${ID}/layout`]: { status: 401, body: { message: "Unauthorized" } } });
+    await editBed();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    const toast = (await screen.findByText("Couldn't save the layout")).closest("[data-sonner-toast]")!;
+    expect(toast).toHaveTextContent("Your session ended. Sign in again; unsaved changes to a room are kept in this tab.");
+    expect(toast.textContent).not.toMatch(/server/i);
+    expect(within(toast as HTMLElement).queryByRole("button", { name: "Try again" })).toBeNull();
+    // Toasts outlive the render: clear this one so later tests don't see it.
+    sonner.dismiss();
+    await waitFor(() => expect(screen.queryByText("Couldn't save the layout")).toBeNull());
   });
 
   it("on a stale save shows the changed-elsewhere dialog; Keep mine re-saves on top", async () => {

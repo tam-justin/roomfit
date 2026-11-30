@@ -5,7 +5,7 @@ import { apiError, mockApi, renderApp, signIn } from "../../test/api";
 import { fakeIdToken, stubCognito } from "../../test/cognito";
 import { getSession } from "../../lib/session";
 import { browser } from "../../lib/auth";
-import { api, ApiRequestError, SESSION_ENDED_MESSAGE } from "../../data/api";
+import { api, ApiRequestError, isSessionEnded, SESSION_ENDED_MESSAGE } from "../../data/api";
 import { AccountMenu } from "../../components/app-shell";
 import { RequireAuth } from "./RequireAuth";
 import { AuthCallbackPage } from "./AuthCallbackPage";
@@ -47,10 +47,18 @@ describe("auth", () => {
       mockApi({ "PUT /rooms/:id/layout": reply });
       const e = await api.saveLayout("r1", 1, {} as never).catch((err: unknown) => err);
       expect(e).toBeInstanceOf(ApiRequestError);
-      expect(e).toMatchObject({ status: 401, code: "unauthorized", retryable: false, message: SESSION_ENDED_MESSAGE });
+      expect(e).toMatchObject({ status: 401, code: "session_ended", retryable: false, message: SESSION_ENDED_MESSAGE });
+      expect(isSessionEnded(e)).toBe(true);
       expect((e as Error).message).not.toMatch(/server/i);
       await waitFor(() => expect(getSession()).toBeNull());
     }
+  });
+
+  it("an anonymous 401 keeps the API's message and is not a session that ended", async () => {
+    mockApi({ "GET /shared/abc": apiError(401, "unauthorized", "Please sign in to continue.") });
+    const e = await api.getShared("abc").catch((err: unknown) => err);
+    expect(e).toMatchObject({ status: 401, code: "unauthorized", retryable: false, message: "Please sign in to continue." });
+    expect(isSessionEnded(e)).toBe(false);
   });
 });
 

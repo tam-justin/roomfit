@@ -50,8 +50,11 @@ export const NETWORK_MESSAGE = "Can't reach Roomfit. Check your connection and t
  */
 export const SESSION_ENDED_MESSAGE = "Your session ended. Sign in again; unsaved changes to a room are kept in this tab.";
 
-/** The call failed because the session ended (or was never there): signing in again, not retrying, fixes it. */
-export const isSessionEnded = (e: unknown): boolean => e instanceof ApiRequestError && e.status === 401;
+/** Error code of a 401 on a signed-in call (the tab was signed out); an anonymous 401 keeps the API's own code. */
+export const SESSION_ENDED_CODE = "session_ended";
+
+/** A signed-in call failed because the session ended: signing in again, not retrying, fixes it. False for anonymous 401s. */
+export const isSessionEnded = (e: unknown): boolean => e instanceof ApiRequestError && e.status === 401 && e.code === SESSION_ENDED_CODE;
 
 /** `VITE_API_URL` (e.g. the API Gateway stage URL) in a deployed build; unset locally, where Vite proxies /api. */
 export function apiBase(url: string | undefined = import.meta.env.VITE_API_URL): string {
@@ -97,7 +100,8 @@ export async function request<T>(path: string, opts: RequestOptions = {}): Promi
     if (res.status === 401) {
       // API Gateway's authorizer answers 401 without Roomfit's error shape; either way it is not a server error.
       if (session) setSession(null, { ended: "expired" });
-      throw new ApiRequestError(session ? SESSION_ENDED_MESSAGE : (err?.message ?? "Please sign in to continue."), 401, err?.code ?? "unauthorized", false, obj);
+      if (session) throw new ApiRequestError(SESSION_ENDED_MESSAGE, 401, SESSION_ENDED_CODE, false, obj);
+      throw new ApiRequestError(err?.message ?? "Please sign in to continue.", 401, err?.code ?? "unauthorized", false, obj);
     }
     throw new ApiRequestError(
       err?.message ??
