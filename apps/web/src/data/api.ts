@@ -86,7 +86,7 @@ export async function request<T>(path: string, opts: RequestOptions = {}): Promi
   if (!res.ok) {
     const obj = body && typeof body === "object" ? (body as Record<string, unknown>) : null;
     const err = obj?.error as { code?: string; message?: string; retryable?: boolean } | undefined;
-    if (res.status === 401 && session) setSession(null);
+    if (res.status === 401 && session) setSession(null, { ended: "expired" });
     throw new ApiRequestError(
       err?.message ??
         (res.status >= 502 && res.status <= 504

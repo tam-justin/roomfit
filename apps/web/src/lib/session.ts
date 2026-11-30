@@ -40,11 +40,19 @@ export function sessionFromIdToken(idToken: string): Session {
     expiresAt: new Date(claims.exp * 1000).toISOString(),
   };
 }
-const listeners = new Set<() => void>();
+/** Why a session ended: the API refused its token (a 401), or the user signed out (the default). */
+export type SessionEnd = "expired" | "signed_out";
+export interface SessionChange {
+  /** The session before the change. */
+  previous: Session | null;
+  /** Set when the change signed the tab out. */
+  ended?: SessionEnd;
+}
+const listeners = new Set<(change: SessionChange) => void>();
 let cachedRaw: string | null | undefined;
 let cached: Session | null = null;
 
-function subscribe(fn: () => void) {
+function subscribe(fn: (change: SessionChange) => void) {
   listeners.add(fn);
   return () => listeners.delete(fn);
 }
@@ -71,14 +79,17 @@ export function getSession(): Session | null {
   return cached;
 }
 
-export function setSession(s: Session | null) {
+/** Sign in (`s`) or out (null). `ended` says why a session ends; the API's 401 path passes "expired". */
+export function setSession(s: Session | null, opts: { ended?: SessionEnd } = {}) {
+  const previous = getSession();
   if (s) safeStorage.set(KEY, JSON.stringify(s));
   else safeStorage.remove(KEY);
-  listeners.forEach((fn) => fn());
+  const change: SessionChange = s ? { previous } : { previous, ended: opts.ended ?? "signed_out" };
+  listeners.forEach((fn) => fn(change));
 }
 
 /** Calls `fn` whenever this tab signs in or out (including a 401 signing it out); returns the unsubscribe. */
-export const onSessionChange = (fn: () => void) => subscribe(fn);
+export const onSessionChange = (fn: (change: SessionChange) => void) => subscribe(fn);
 
 export function useSession() {
   const session = useSyncExternalStore(subscribe, getSession, () => null);

@@ -10,6 +10,7 @@ import { api, staleCurrent, toApiUnits } from "../../data/api";
 import type { RoomDetail } from "../../data/types";
 import { useUnits } from "../../lib/preferences";
 import { getSession, onSessionChange } from "../../lib/session";
+import { readStash, removeStash, writeStash } from "./unsavedStash";
 import type { Candidate } from "../plan/FloorPlan";
 import { ProductLinkField, type ProductRequest } from "../fit/ProductLinkField";
 import { ChatPanel } from "../workspace/ChatPanel";
@@ -117,45 +118,48 @@ export function ConnectedWorkspace({ detail }: { detail: RoomDetail & { layout: 
     else b.reset();
   };
 
-  // A session that ends mid-edit (a 401 signs the tab out) unmounts this page before anything can ask, so unsaved
-  // edits are kept in sessionStorage for this room and version, and come back once the user has signed in again.
-  const stashKey = `roomfit.unsaved.${roomId}`;
+  // A session that expires mid-edit (a 401 signs the tab out) unmounts this page before anything can ask, so the
+  // unsaved edits are kept for this account and room (unsavedStash.ts) and offered back after signing in again.
   useEffect(() => {
-    const off = onSessionChange(() => {
+    const off = onSessionChange(({ previous, ended }) => {
       const h = handle.current;
-      if (getSession() || !h?.dirty()) return;
-      try {
-        sessionStorage.setItem(stashKey, JSON.stringify({ version: versionRef.current, layout: h.room() }));
-      } catch {
-        /* storage unavailable: nothing to keep the edits in */
-      }
+      if (ended !== "expired" || !previous || !h?.dirty()) return;
+      writeStash(previous.email, roomId, versionRef.current, h.room());
     });
     return () => void off();
-  }, [stashKey]);
+  }, [roomId]);
   useEffect(() => {
-    let raw: string | null = null;
-    try {
-      raw = sessionStorage.getItem(stashKey);
-      sessionStorage.removeItem(stashKey);
-    } catch {
-      return;
-    }
-    if (!raw) return;
-    try {
-      const kept = JSON.parse(raw) as { version: number; layout: Room };
-      if (kept.version !== versionRef.current) {
-        toast("Your unsaved changes couldn't be brought back", { description: "The room was saved somewhere else while you were signed out." });
+    const email = getSession()?.email;
+    const kept = email ? readStash(email, roomId) : null;
+    if (!email || !kept) return;
+    let cancelled = false;
+    void (async () => {
+      // The version this page was opened with may come from the cache: ask the server what it holds now.
+      let fresh: RoomDetail;
+      try {
+        fresh = await qc.fetchQuery({ queryKey: ["room", roomId], queryFn: () => api.getRoom(roomId), staleTime: 0 });
+      } catch {
+        return; // kept for the next visit
+      }
+      const h = handle.current;
+      if (cancelled || !h) return;
+      removeStash(email, roomId);
+      if (fresh.version !== kept.version || versionRef.current !== kept.version) {
+        toast("Your unsaved changes couldn't be brought back", {
+          description: "This room was saved again while you were signed out, so they were dropped.",
+        });
         return;
       }
-      handle.current?.edit(kept.layout, "restore unsaved changes");
+      h.edit(kept.layout, "restore unsaved changes");
       toast.success("Your unsaved changes are back", {
         description: "They were kept while you signed in again. Save to keep them.",
-        action: { label: "Discard", onClick: () => void handle.current?.revert() },
+        action: { label: "Discard all", onClick: () => void handle.current?.revert() },
       });
-    } catch {
-      /* not a stash this app wrote: ignore it */
-    }
-  }, [stashKey]);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [roomId, qc]);
 
   const onStale = useCallback((current: { version: number; layout: Room }) => {
     setConflict((c) => c ?? { mine: handle.current?.room() ?? current.layout, current });

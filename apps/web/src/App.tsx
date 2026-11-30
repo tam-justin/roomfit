@@ -6,7 +6,7 @@ import { Toaster } from "./components/ui/sonner";
 import { TooltipProvider } from "./components/ui/tooltip";
 import { Button } from "./components/ui/button";
 import { PreferencesProvider } from "./lib/preferences";
-import { getSession } from "./lib/session";
+import { getSession, onSessionChange } from "./lib/session";
 import type { Units } from "./lib/units";
 import { api, ApiRequestError, toApiUnits } from "./data/api";
 import { RoomsPage } from "./features/rooms/RoomsPage";
@@ -76,6 +76,12 @@ export const queryClient = new QueryClient({
       retry: (count, e) => count < 2 && (!(e instanceof ApiRequestError) || (e.retryable && e.status !== 401)),
     },
   },
+});
+
+// A session the API refused (401) ends without the account menu: drop the cached rooms there too, so the next
+// account to sign in on this tab can't see the last one's data.
+onSessionChange((c) => {
+  if (c.ended === "expired") queryClient.clear();
 });
 
 /** A units change is instant locally; the account copy follows in the background. */
