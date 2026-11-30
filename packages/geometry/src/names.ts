@@ -59,3 +59,31 @@ export function withArticle(name: string): string {
   const vowel = (/^[aeiou]/i.test(n) && !CONSONANT_SOUND(n)) || VOWEL_SOUND_H.test(n);
   return `${vowel ? "an" : "a"} ${n}`;
 }
+
+const NUMBERED = /^(.*\S)\s+(\d+)$/;
+const NAME_MAX = 60;
+
+/**
+ * The name for a copy of an item, so checks can tell the two apart ("Tall wardrobe overlaps Tall wardrobe 2"):
+ * "Tall wardrobe" → "Tall wardrobe 2"; a name already ending in " N" takes the next number not used by another item
+ * with the same base name (case-insensitive), e.g. "Chair 2" with "Chair 3" present → "Chair 4". The base is
+ * shortened when needed so the result fits the 60-character name limit.
+ */
+export function copyName(name: string, existing: readonly string[]): string {
+  const tidy = (s: string) => s.trim().replace(/\s+/g, " ");
+  const own = NUMBERED.exec(tidy(name));
+  const base = own ? own[1]! : tidy(name);
+  if (!base) return name;
+  const key = base.toLowerCase();
+  const taken = new Set<number>();
+  for (const other of existing) {
+    const t = tidy(other);
+    const m = NUMBERED.exec(t);
+    if (m && m[1]!.toLowerCase() === key) taken.add(Number(m[2]));
+    else if (t.toLowerCase() === key) taken.add(1);
+  }
+  let n = own ? Number(own[2]) + 1 : 2;
+  while (taken.has(n)) n++;
+  const suffix = ` ${n}`;
+  return `${base.slice(0, NAME_MAX - suffix.length).trimEnd()}${suffix}`;
+}

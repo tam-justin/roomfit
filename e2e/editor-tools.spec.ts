@@ -70,6 +70,7 @@ test.describe("E2: keyboard editing (as the shortcut sheet lists it)", () => {
     await itemShape(page, itemNamed(detail.layout!, "Desk").id).focus();
     await page.keyboard.press("ControlOrMeta+d");
     await expect(items).toHaveCount(n + 1);
+    await expect(inspector(page).getByRole("heading", { name: "Desk 2", exact: true })).toBeVisible();
     // The copy is selected; Delete removes it.
     await plan(page).locator('[data-testid="item"][data-selected="true"]').focus();
     await page.keyboard.press("Delete");
@@ -133,12 +134,14 @@ test.describe("E4: duplicate and delete from the inspector", () => {
     await page.getByRole("list", { name: "Furniture" }).getByRole("button", { name: /^Desk \d/ }).click();
     await inspector(page).getByRole("button", { name: "Duplicate" }).click();
     await expect(page.getByTestId("item")).toHaveCount(n + 1);
-    await expect(inspector(page).getByRole("heading", { name: "Desk" })).toBeVisible();
+    // The copy has a name of its own, so its checks tell the two apart.
+    await expect(inspector(page).getByRole("heading", { name: "Desk 2", exact: true })).toBeVisible();
+    await expect(inspector(page).getByRole("list", { name: "Problems" })).toContainText("the desk");
     await save(page);
     let after = (await latest(request, token, roomId)).layout!;
-    const desks = after.items.filter((i) => i.name === "Desk");
-    expect(desks).toHaveLength(2);
-    const [orig, copy] = desks.sort((a, b) => a.center[0] - b.center[0]);
+    const orig = after.items.find((i) => i.name === "Desk")!;
+    const copy = after.items.find((i) => i.name === "Desk 2")!;
+    expect(after.items.filter((i) => /^Desk( \d+)?$/.test(i.name))).toHaveLength(2);
     expect(copy!.center[0] - orig!.center[0]).toBeCloseTo(0.3, 4);
     expect(copy!.center[1] - orig!.center[1]).toBeCloseTo(-0.3, 4);
 

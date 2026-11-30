@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { capFirst, itemRef, itemRefs, lowerStart, uniqueItemRefs, withArticle } from "../src/index.js";
+import { capFirst, copyName, itemRef, itemRefs, lowerStart, uniqueItemRefs, withArticle } from "../src/index.js";
 
 describe("itemRef: items named mid-sentence as the furniture list shows them", () => {
   it.each([
@@ -53,4 +53,26 @@ describe("withArticle", () => {
     ["TV stand", "a TV stand"],
     ["IKEA BILLY", "an IKEA BILLY"],
   ])("%s → %s", (name, out) => expect(withArticle(name)).toBe(out));
+});
+
+describe("copyName: a duplicated item gets a name of its own", () => {
+  it.each([
+    ["Tall wardrobe", ["Tall wardrobe"], "Tall wardrobe 2"],
+    ["Chair 2", ["Chair 2", "Chair 3"], "Chair 4"],
+    ["Chair", ["Chair", "Chair 2"], "Chair 3"],
+    ["Chair 2", ["Chair 2", "Chair 5"], "Chair 3"],
+    ["Nightstand 1", ["Nightstand 1", "Nightstand 2"], "Nightstand 3"],
+    ["chair", ["chair", "Chair 2"], "chair 3"],
+    ["Desk", ["Desk", "Desk chair 2"], "Desk 2"],
+    ["  Sofa   bed ", ["Sofa bed"], "Sofa bed 2"],
+  ])("%s with %j → %s", (name, existing, out) => {
+    expect(copyName(name, existing)).toBe(out);
+  });
+
+  it("stays within the 60-character name limit", () => {
+    const long = "W".repeat(60);
+    const out = copyName(long, [long]);
+    expect(out).toHaveLength(60);
+    expect(out.endsWith(" 2")).toBe(true);
+  });
 });

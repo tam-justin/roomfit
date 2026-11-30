@@ -1,4 +1,5 @@
 import type { Item, ItemType, Room, Vec2 } from "@roomfit/schema";
+import { copyName } from "@roomfit/geometry";
 import { ITEM_CATALOG, nextId } from "./catalog";
 
 /**
@@ -160,9 +161,11 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
       if (!src) return state;
       const id = nextId(src.type, state.room.items.map((it) => it.id));
       // Offset the copy by 30 cm along both axes so it's visibly separate.
+      // A name of its own ("Tall wardrobe 2"), so checks don't read "Tall wardrobe overlaps the tall wardrobe".
       const copy: Item = {
         ...src,
         id,
+        name: copyName(src.name, state.room.items.map((it) => it.name)),
         center: [src.center[0] + 0.3, src.center[1] - 0.3],
         origin: "user",
         rules: [...src.rules],

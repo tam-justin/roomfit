@@ -104,6 +104,19 @@ describe("editorReducer", () => {
     expect(s.selectedId).toBe("nightstand-3");
   });
 
+  it("duplicateItem names the copy with the next free number", () => {
+    const named = (names: string[]): Room => ({ ...room, items: names.map((name, i) => ({ ...room.items[0]!, id: `chair-${i + 1}`, type: "chair", name })) });
+    const copyOf = (r: Room, id: string) => {
+      const s = run(createEditorState(r), { type: "duplicateItem", id });
+      return s.room.items.find((it) => it.id === s.selectedId)!.name;
+    };
+    expect(copyOf(named(["Tall wardrobe"]), "chair-1")).toBe("Tall wardrobe 2");
+    expect(copyOf(named(["Chair 2", "Chair 3"]), "chair-1")).toBe("Chair 4");
+    // Undo removes the copy and its name with it.
+    const s = run(createEditorState(named(["Desk"])), { type: "duplicateItem", id: "chair-1" }, { type: "undo" });
+    expect(s.room.items.map((it) => it.name)).toEqual(["Desk"]);
+  });
+
   it("removeItem deletes and clears the selection if it was selected", () => {
     const s = run(createEditorState(room), { type: "select", id: "bed-1" }, { type: "removeItem", id: "bed-1" });
     expect(find(s, "bed-1")).toBeUndefined();
