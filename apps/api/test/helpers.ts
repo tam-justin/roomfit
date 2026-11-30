@@ -10,7 +10,7 @@ import {
   type FailureSwitches,
   type Storage,
 } from "@roomfit/adapters";
-import { createFakeTurnstile, createMemoryAlerts, createMemoryLogger, createStubScanWorker, type StubPlan } from "@roomfit/adapters/testing";
+import { createFakeTurnstile, createMemoryAlerts, createMemoryLogger, createStubScanWorker, noPageFetch, type StubPlan } from "@roomfit/adapters/testing";
 import { loadFixture, type FixtureName } from "@roomfit/schema/fixtures";
 import { createApp, type App } from "../src/app.js";
 import type { DepsOverrides } from "../src/deps.js";
@@ -92,6 +92,8 @@ export async function makeTestApp(
       turnstile,
       alerts,
       log,
+      // Never the internet: tests that need a page pass their own fetchPage in `overrides`.
+      fetchPage: noPageFetch,
       statusCacheMs: 30_000,
       ...(opts.ai ? { ai: () => opts.ai! } : {}),
       ...opts.overrides,

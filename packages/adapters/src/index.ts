@@ -8,6 +8,7 @@ export * from "./auth.js";
 export * from "./storage.js";
 export * from "./failures.js";
 export * from "./turnstile.js";
+export * from "./page.js";
 export * from "./db/index.js";
 export * from "./scanWorker/index.js";
 export * from "./workflow/index.js";

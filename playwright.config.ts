@@ -44,6 +44,7 @@ export default defineConfig({
         ADMIN_EMAILS: E2E_ADMIN,
         ADMIN_SCAN_ALLOWANCE: "100000",
         GLOBAL_DAILY_SCAN_CAP: "100000",
+        PRODUCT_PAGE_FETCH: "off",
       },
     },
     {

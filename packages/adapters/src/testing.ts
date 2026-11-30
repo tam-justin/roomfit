@@ -5,3 +5,4 @@ export { createFakeAi, type FakeAi, type FakeStep } from "./ai/fake.js";
 export { createMemoryLogger } from "./log.js";
 export { createMemoryAlerts } from "./alerts.js";
 export { createManualTasks } from "./tasks/local.js";
+export { noPageFetch } from "./page.js";

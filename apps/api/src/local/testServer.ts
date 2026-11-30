@@ -149,6 +149,7 @@ const s = await startServer({
     scanWorker,
     ai: fakeAi,
     log,
+    fetchPage: async () => null,
   },
   // 250 ms per policy second with 2 s polls: a worker poll every 0.5 s, task retries after 0.5 s and 2 s, and the
   // save step's retries spread over ~31 s (2+4+…+64 s), so a slow runner can't use them up before a drill ends.

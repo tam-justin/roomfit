@@ -50,6 +50,7 @@ params:
     # Credentials can't find gcloud's file on their own; point at it explicitly.
     googleCredentialsFile: ${env:GOOGLE_APPLICATION_CREDENTIALS, '${env:HOME}/.config/gcloud/application_default_credentials.json'}
     productHostAllowlist: ${env:PRODUCT_HOST_ALLOWLIST, ''} # empty: the app's default list
+    productPageFetch: ${env:PRODUCT_PAGE_FETCH, 'on'} # offline:check sets off
     adminScanAllowance: ${env:ADMIN_SCAN_ALLOWANCE, '10'}
     globalDailyScanCap: ${env:GLOBAL_DAILY_SCAN_CAP, '30'}
     # Unused offline (no Cognito, no VPC), but every stage defines every param: Serverless resolves the
@@ -93,6 +94,7 @@ params:
     geminiModel: ${ssm:/roomfit/gemini-model}
     googleCredentialsFile: "" # AWS uses GOOGLE_SERVICE_ACCOUNT_JSON from the roomfit/app secret
     productHostAllowlist: www.ikea.com,www.amazon.com
+    productPageFetch: 'on'
     adminScanAllowance: "10"
     globalDailyScanCap: "30"
     userPoolArn: ${ssm:/roomfit/user-pool-arn}
@@ -204,6 +206,7 @@ provider:
     GEMINI_MODEL: ${param:geminiModel}
     GOOGLE_APPLICATION_CREDENTIALS: ${param:googleCredentialsFile}
     PRODUCT_HOST_ALLOWLIST: ${param:productHostAllowlist}
+    PRODUCT_PAGE_FETCH: ${param:productPageFetch}
     ADMIN_SCAN_ALLOWANCE: ${param:adminScanAllowance}
     GLOBAL_DAILY_SCAN_CAP: ${param:globalDailyScanCap}
 
