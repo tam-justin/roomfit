@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { SAMPLE_ROOMS } from "../../dev/sampleRooms";
 import { apiError, mockApi, renderApp } from "../../test/api";
 import { roomProblems, withDismissals } from "@roomfit/geometry";
@@ -24,6 +24,10 @@ describe("shared view", () => {
     expect(screen.queryByRole("button", { name: /Correct/ })).toBeNull();
     expect(screen.getByText("Select an item to see its details.")).toBeInTheDocument();
     expect(screen.queryByText(/to edit it/)).toBeNull();
+    // "?" lists the editing shortcuts in the editor; a view-only page has none to show.
+    fireEvent.keyDown(screen.getByRole("application"), { key: "?" });
+    fireEvent.keyDown(window, { key: "?" });
+    expect(screen.queryByRole("dialog", { name: "Keyboard shortcuts" })).toBeNull();
   });
 
   it("honours the owner's dismissed warnings, with no Dismiss or Restore buttons", async () => {
