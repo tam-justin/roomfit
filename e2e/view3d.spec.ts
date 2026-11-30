@@ -114,20 +114,22 @@ test("D4: without WebGL the 3D view says so in place, and the plan still works (
   await guest.close();
 });
 
-test("D4: when the 3D scene fails after the WebGL check, it says so in place with Try again, and the plan still works", async ({ page, request, consoleErrors }) => {
+test("D4: when the 3D scene fails after the WebGL check, it says so in place with Try again; once it works again, so do the hint and toggle", async ({ page, request, consoleErrors }) => {
   consoleErrors.expect(/WebGL|webgl|3D view failed/, "three.js can't create its context, and the view logs the error it caught");
   consoleErrors.expect(/^console\.error: The above error occurred in the <ForwardRef\(Canvas\)> component/, "React reports the error the 3D view's boundary caught");
-  // The page's first WebGL context (the capability check) works; every later one (three.js's) fails, as when a
-  // browser runs out of contexts or loses the GPU.
+  // The page's first WebGL context (the capability check) always works; later ones (three.js's) fail while the
+  // test sets window.__failWebGL, as when a browser runs out of contexts or loses the GPU.
   await page.addInitScript(() => {
     const original = HTMLCanvasElement.prototype.getContext;
     let webgl = 0;
-    // @ts-expect-error -- narrowed on purpose: WebGL contexts after the first come back null.
+    (window as unknown as { __failWebGL: boolean }).__failWebGL = true;
+    // @ts-expect-error -- narrowed on purpose: WebGL contexts can come back null.
     HTMLCanvasElement.prototype.getContext = function (type: string, ...args: unknown[]) {
-      if (/webgl/i.test(type) && webgl++ > 0) return null;
+      if (/webgl/i.test(type) && webgl++ > 0 && (window as unknown as { __failWebGL: boolean }).__failWebGL) return null;
       return original.call(this, type as "2d", ...(args as []));
     };
   });
+  const hint = page.getByText("Drag to orbit, scroll to zoom, click furniture to select it");
   const r = await scannedRoom(request, "d4scene", NAME);
   await signIn(page, r.email);
   await openRoom(page, r.roomId, NAME);
@@ -135,10 +137,17 @@ test("D4: when the 3D scene fails after the WebGL check, it says so in place wit
   const view = page.getByTestId("room-3d");
   await expect(view.getByText("Couldn't show the 3D view.")).toBeVisible();
   await expect(page.getByTestId("room-3d")).toHaveCount(1);
-  await expect(page.getByText("Drag to orbit, scroll to zoom, click furniture to select it")).toHaveCount(0);
+  await expect(hint).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Doors closed" })).toHaveCount(0);
   // Try again remounts the scene (which fails again here) and comes back to the same message.
   await view.getByRole("button", { name: "Try again" }).click();
   await expect(view.getByText("Couldn't show the 3D view.")).toBeVisible();
   await page.getByRole("radio", { name: "Plan" }).click();
   await expect(page.getByRole("application", { name: `Floor plan of ${NAME}` })).toBeVisible();
+  // WebGL works again: back in 3D the scene, the hint and the doors toggle all show.
+  await page.evaluate(() => void ((window as unknown as { __failWebGL: boolean }).__failWebGL = false));
+  await page.getByRole("radio", { name: "3D" }).click();
+  await expect(canvas(page)).toBeVisible();
+  await expect(hint).toBeVisible();
+  await expect(page.getByRole("button", { name: "Doors closed" })).toBeVisible();
 });

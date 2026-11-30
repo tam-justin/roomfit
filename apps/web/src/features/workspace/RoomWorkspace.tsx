@@ -184,6 +184,10 @@ function WorkspaceInner({
   // False while the 3D scene failed to show (its message replaces it); the 3D-only hint and toggle hide then too.
   const [sceneShown, setSceneShown] = useState(true);
   const show3dControls = view === "3d" && sceneShown && hasWebGL();
+  // Leaving 3D unmounts the scene, so the next 3D open starts fresh (its boundary reports a new failure itself).
+  useEffect(() => {
+    if (view !== "3d") setSceneShown(true);
+  }, [view]);
   const [doorsOpen, setDoorsOpen] = useDoorsOpen();
   const [tool, setTool] = useState<Tool>("items");
   const [wallId, setWallId] = useState<string | null>(null);
