@@ -41,6 +41,8 @@ export function UnitField({
   // Follow outside changes (undo, unit switch, the result of a commit) unless the user is typing.
   useEffect(() => {
     if (!focused.current || !dirty.current) {
+      // The draft now shows the value: whatever was typed before (even a refused draft) is gone.
+      dirty.current = false;
       setDraft(formatted);
       setError(null);
     }
