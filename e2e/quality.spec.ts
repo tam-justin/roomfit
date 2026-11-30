@@ -122,6 +122,33 @@ test.describe("Z4: accessibility (axe): no serious or critical violations", () =
     await expect(page.getByRole("list", { name: "Checks" })).toBeVisible();
     await scan(page, "status page");
   });
+
+  test("editor (plan, assistant, Will it fit, 3D) and the shared page (plan, 3D)", async ({ page, request, browser }) => {
+    const name = "E2E a11y editor room";
+    const { email, token, roomId } = await scannedRoom(request, "z4b", name);
+    await signIn(page, email);
+    await openRoom(page, roomId, name);
+    await scan(page, "editor");
+    await openAssistant(page);
+    await scan(page, "editor with the assistant");
+    await page.getByRole("button", { name: "Will it fit?" }).click();
+    await expect(page.getByRole("complementary", { name: "Will it fit" })).toBeVisible();
+    await scan(page, "editor with Will it fit");
+    await page.getByRole("radio", { name: "3D" }).click();
+    await expect(page.getByTestId("room-3d").locator("canvas")).toBeVisible();
+    await scan(page, "editor in 3D");
+
+    const { shareCode } = await apiOk<{ shareCode: string }>(request, token, "POST", `/rooms/${roomId}/share`);
+    const guest = await browser.newContext();
+    const g = await guest.newPage();
+    await g.goto(`/s/${shareCode}`);
+    await expect(g.getByRole("application", { name: `Floor plan of ${name}` })).toBeVisible();
+    await scan(g, "shared page");
+    await g.getByRole("radio", { name: "3D" }).click();
+    await expect(g.getByTestId("room-3d").locator("canvas")).toBeVisible();
+    await scan(g, "shared page in 3D");
+    await guest.close();
+  });
 });
 
 test("Z5: keyboard only: sign in, open a room, move an item, save, and share", async ({ page, request }) => {

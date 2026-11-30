@@ -621,10 +621,10 @@ function WorkspaceInner({
               </Toggle>
             </Hint>
             <Hint label="Item sizes" side="right">
-              <Toggle size="icon" aria-label="Show item sizes" pressed={showItemSizes} onPressedChange={setShowItemSizes}>
-                <span className="text-xs font-semibold tabular" aria-hidden>
-                  W×D
-                </span>
+              {/* Named by its content, so the name contains the visible "W×D" (WCAG 2.5.3, label in name). */}
+              <Toggle size="icon" pressed={showItemSizes} onPressedChange={setShowItemSizes}>
+                <span className="sr-only">Show item sizes </span>
+                <span className="text-xs font-semibold tabular">W×D</span>
               </Toggle>
             </Hint>
             <div className="flex-1" />
