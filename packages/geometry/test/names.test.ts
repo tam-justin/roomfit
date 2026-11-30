@@ -65,6 +65,13 @@ describe("copyName: a duplicated item gets a name of its own", () => {
     ["chair", ["chair", "Chair 2"], "chair 3"],
     ["Desk", ["Desk", "Desk chair 2"], "Desk 2"],
     ["  Sofa   bed ", ["Sofa bed"], "Sofa bed 2"],
+    // Long numbers are part of the name, and leading zeros are kept.
+    ["Desk 2024", ["Desk 2024"], "Desk 2024 2"],
+    ["IKEA BILLY 80", ["IKEA BILLY 80"], "IKEA BILLY 80 2"],
+    ["Shelf 12", ["Shelf 12", "Shelf 13"], "Shelf 14"],
+    ["Chair 01", ["Chair 01"], "Chair 01 2"],
+    ["Chair 999", ["Chair 999", "Chair"], "Chair 1000"],
+    ["Shelf 1000000000000000000000", ["Shelf 1000000000000000000000"], "Shelf 1000000000000000000000 2"],
   ])("%s with %j → %s", (name, existing, out) => {
     expect(copyName(name, existing)).toBe(out);
   });
@@ -74,5 +81,17 @@ describe("copyName: a duplicated item gets a name of its own", () => {
     const out = copyName(long, [long]);
     expect(out).toHaveLength(60);
     expect(out.endsWith(" 2")).toBe(true);
+  });
+
+  it("checks the shortened name against the others, so a long name never gives a duplicate", () => {
+    const long = "W".repeat(60);
+    const shortened2 = `${"W".repeat(58)} 2`;
+    const out = copyName(long, [long, shortened2]);
+    expect(out).toBe(`${"W".repeat(58)} 3`);
+    expect(copyName(shortened2, [long, shortened2, out])).toBe(`${"W".repeat(58)} 4`);
+  });
+
+  it("never writes a number in exponent form", () => {
+    expect(copyName(`Chair ${"9".repeat(25)}`, [])).not.toMatch(/e\+/);
   });
 });

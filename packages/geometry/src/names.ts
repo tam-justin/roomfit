@@ -60,30 +60,33 @@ export function withArticle(name: string): string {
   return `${vowel ? "an" : "a"} ${n}`;
 }
 
-const NUMBERED = /^(.*\S)\s+(\d+)$/;
+/** A possible copy number at the end of a name: 1–3 digits, no leading zero. Longer numbers are part of the name. */
+const NUMBERED = /^(.*\S)\s+([1-9]\d{0,2})$/;
 const NAME_MAX = 60;
 
 /**
  * The name for a copy of an item, so checks can tell the two apart ("Tall wardrobe overlaps Tall wardrobe 2"):
- * "Tall wardrobe" → "Tall wardrobe 2"; a name already ending in " N" takes the next number not used by another item
- * with the same base name (case-insensitive), e.g. "Chair 2" with "Chair 3" present → "Chair 4". The base is
- * shortened when needed so the result fits the 60-character name limit.
+ * "Tall wardrobe" → "Tall wardrobe 2"; a name already ending in a copy number takes the next number that no other
+ * item uses with the same base name (case-insensitive), e.g. "Chair 2" with "Chair 3" present → "Chair 4".
+ * A trailing number is a copy number only when it has 1–3 digits and no leading zero, and is a single digit or
+ * shared with another item's base name; otherwise it is part of the name: "Desk 2024" → "Desk 2024 2",
+ * "IKEA BILLY 80" → "IKEA BILLY 80 2", "Chair 01" → "Chair 01 2". The base is shortened when needed to fit the
+ * 60-character name limit, and the shortened name is what's checked against the others, so a long name never
+ * yields a duplicate.
  */
 export function copyName(name: string, existing: readonly string[]): string {
   const tidy = (s: string) => s.trim().replace(/\s+/g, " ");
-  const own = NUMBERED.exec(tidy(name));
-  const base = own ? own[1]! : tidy(name);
+  const full = tidy(name);
+  const m = NUMBERED.exec(full);
+  const baseOf = (n: string) => (NUMBERED.exec(n)?.[1] ?? n).toLowerCase();
+  const others = existing.map(tidy).filter((n) => n.toLowerCase() !== full.toLowerCase());
+  const own = m && (m[2]!.length === 1 || others.some((n) => baseOf(n) === m[1]!.toLowerCase())) ? m : null;
+  const base = own ? own[1]! : full;
   if (!base) return name;
-  const key = base.toLowerCase();
-  const taken = new Set<number>();
-  for (const other of existing) {
-    const t = tidy(other);
-    const m = NUMBERED.exec(t);
-    if (m && m[1]!.toLowerCase() === key) taken.add(Number(m[2]));
-    else if (t.toLowerCase() === key) taken.add(1);
+  const used = new Set(existing.map((n) => tidy(n).toLowerCase()));
+  for (let n = own ? Number(own[2]) + 1 : 2; ; n++) {
+    const suffix = ` ${n}`;
+    const candidate = `${base.slice(0, NAME_MAX - suffix.length).trimEnd()}${suffix}`;
+    if (!used.has(candidate.toLowerCase())) return candidate;
   }
-  let n = own ? Number(own[2]) + 1 : 2;
-  while (taken.has(n)) n++;
-  const suffix = ` ${n}`;
-  return `${base.slice(0, NAME_MAX - suffix.length).trimEnd()}${suffix}`;
 }
