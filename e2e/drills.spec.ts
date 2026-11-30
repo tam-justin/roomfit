@@ -191,17 +191,20 @@ test.describe("X4: database drill", () => {
       const toast = page.getByRole("listitem").filter({ hasText: "Couldn't save the layout" });
       await expect(toast).toContainText(message);
       await expect(page.getByText("Unsaved changes")).toBeVisible();
-
-      // Loading while it's down.
-      const other = await page.context().newPage();
-      await other.goto(`/rooms/${r.roomId}`);
-      await expect(other.getByRole("heading", { name: "Couldn't open this room" })).toBeVisible({ timeout: 15_000 });
-      await expect(other.getByText(message)).toBeVisible();
-
+      // Use the toast's Try again straight away: the toast closes on its own after a few seconds, and on a slow
+      // runner the load check below can outlast it.
       await setFailure(request, { name: "database", scope, on: false });
       await toast.getByRole("button", { name: "Try again" }).click();
       await expect(page.getByText("Layout saved").last()).toBeVisible();
       expect((await apiGet<Detail>(request, r.token, `/rooms/${r.roomId}`)).version).toBe(2);
+
+      // Loading while it's down.
+      await setFailure(request, { name: "database", scope, on: true });
+      const other = await page.context().newPage();
+      await other.goto(`/rooms/${r.roomId}`);
+      await expect(other.getByRole("heading", { name: "Couldn't open this room" })).toBeVisible({ timeout: 15_000 });
+      await expect(other.getByText(message)).toBeVisible();
+      await setFailure(request, { name: "database", scope, on: false });
       await other.getByRole("button", { name: "Try again" }).click();
       await expect(other.getByRole("application", { name: "Floor plan of E2E db room" })).toBeVisible();
     } finally {
