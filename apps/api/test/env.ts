@@ -17,5 +17,7 @@ export const TEST_ENV: Record<string, string> = {
   DEV_AUTH_SECRET: "test-secret-not-for-prod-0123456789abcdef",
   ADMIN_EMAILS: "admin@test.local",
   PRODUCT_HOST_ALLOWLIST: "www.ikea.com,www.amazon.com",
+  // Tests never fetch shop pages (makeTestApp also stubs fetchPage; this keeps offline:check off the internet).
+  PRODUCT_PAGE_FETCH: "off",
   GLOBAL_DAILY_SCAN_CAP: "1000",
 };

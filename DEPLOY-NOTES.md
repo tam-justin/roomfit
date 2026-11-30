@@ -34,7 +34,7 @@ are in `apps/api/src/routes.ts` (`ROUTES`, `HANDLER_PLACEMENT`).
 | `failures` | `config/failures.json` in the local bucket, 10 s cache | Same file in `roomfit-data` (inside-VPC Lambdas reach it via the S3 gateway endpoint). |
 | `alerts` | `createLogAlerts`: one `ALERT` JSON line on stderr | Same `createLogAlerts`: the `ALERT` line lands in CloudWatch Logs, where a metric filter feeds a CloudWatch alarm. No SNS topic or email (dropped Nov 29). |
 | `log` | JSON lines on stdout/stderr | Same lines into CloudWatch Logs (the Logs Insights queries read `route`, `durationMs`, `roomId`, `outcome`). |
-| `fetchPage` | `createPageFetcher` (`page.ts`): plain HTTPS GET of a `PRODUCT_HOST_ALLOWLIST` page with a browser User-Agent, redirects only to the same host, body cut at 3 MB, one timeout. Built only when Vertex is configured (else `noPageFetch`, so `offline:check` and other runs with no providers never reach the internet); tests and the e2e test server pass a stub | Same code in the outside-VPC `jobWorker` Lambda (it has internet); no `serverless.yml` change |
+| `fetchPage` | `createPageFetcher` (`page.ts`): plain HTTPS GET of an IKEA page only (`PAGE_FETCH_HOSTS`, whatever `PRODUCT_HOST_ALLOWLIST` says) with a browser User-Agent, redirects only to the same host, body cut at 3 MB, one timeout. Switch `PRODUCT_PAGE_FETCH` (`on` by default, `off`; anything else fails config load): `off` gives `noPageFetch`. `TEST_ENV`, `offline:check` (checked through `GET /status` `checks.pageFetch.configured`) and the e2e test server set it `off`; `makeTestApp` and the e2e test server also pass a stub | Same code in the outside-VPC `jobWorker` Lambda (it has internet). `serverless.yml` param `productPageFetch` (`local`: `${env:PRODUCT_PAGE_FETCH, 'on'}`, `prod`: `'on'`) → `PRODUCT_PAGE_FETCH` in the provider environment |
 | `ai` | Vertex with gcloud ADC | Vertex with the service-account key from Secrets Manager (`serviceAccountJson`). |
 
 ## scanWorker/modal-local is a local-only workaround
@@ -119,11 +119,13 @@ it never follows redirects and drops the signed links from its `status.json` whe
   - Per store: hosts in `SEARCH_FIRST_HOSTS` (`www.amazon.com`, whose pages always fail retrieval in 3–5 s) skip
     the page read and search the web for the ASIN with the whole budget. IKEA (`TITLE_FIRST_HOSTS`) first fetches the
     page itself (`fetchPage`, at most 8 s of the budget) and reads the size from its `<title>` with code
-    (`BILLY white bookcase, 31 1/2x11x79 1/2"  - IKEA`); a link that lands on a non-`/p/` page (IKEA redirects stale,
-    wrong and series links to category pages) gets "That link opens a list of products, not one product…". A failed,
-    blocked or timed-out fetch, or a title without a usable size, goes on to the Gemini page read with what's left,
-    then the search only if retrieval failed and at least 15 s remain. The "product lookup finished" log line has
-    `path`: `title`, `category`, `page` or `search`.
+    (`BILLY white bookcase, 31 1/2x11x79 1/2"  - IKEA`; split at the last ", " so decimal commas stay in the number);
+    a link that lands on a `/cat/` or `/series/` page, or a `/p/` link redirected off `/p/` (IKEA does that for stale,
+    wrong and series links), gets "That link opens a list of products, not one product…". A failed, blocked or
+    timed-out fetch, any other page, or a title without a usable size goes on to the Gemini page read with what's
+    left, then the search only if retrieval failed and at least 15 s remain. The "product lookup finished" log line
+    has `path` (`title`, `category`, `page` or `search`) and `titleFetch` (`ok`, `status`, `failed`, `nosize`,
+    `skipped`).
 - Product stores: `PRODUCT_HOST_ALLOWLIST` defaults to `www.ikea.com,www.amazon.com` (`amazon.com` and
   `smile.amazon.com` links are normalised to `www.amazon.com`). Amazon blocks URL Context, so its sizes come from a
   web search for the ASIN (shown to the user as "found by web search") or from pasted product details.

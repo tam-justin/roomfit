@@ -6,7 +6,7 @@ import type { Deps } from "../deps.js";
 import { fitAnswer } from "../chat/engine.js";
 import { sizeText } from "../chat/describe.js";
 import { apiHandler, notFound, pathRouter } from "../http.js";
-import { checkProductUrl, firstStep, MAX_PASTE, PRODUCT_LOOKUP_BUDGET_MS, readPastedByCode, type ProductPath, type ProductResult } from "../product/extract.js";
+import { checkProductUrl, firstStep, MAX_PASTE, PRODUCT_LOOKUP_BUDGET_MS, readPastedByCode, type ProductPath, type ProductResult, type TitleFetch } from "../product/extract.js";
 
 /**
  * Product sizes from a shop link (`{ url }`) or pasted product details (`{ text }`), as background lookups:
@@ -120,6 +120,7 @@ export async function runProductLookup(deps: Deps, row: ProductLookupRow): Promi
   const ai = deps.ai({ userId: row.userId });
   let result: ProductResult;
   let path: ProductPath | null = null;
+  let titleFetch: TitleFetch | null = null;
   try {
     result =
       row.inputKind === "url"
@@ -130,6 +131,7 @@ export async function runProductLookup(deps: Deps, row: ProductLookupRow): Promi
             timeoutMs: PRODUCT_LOOKUP_BUDGET_MS,
             onStep: (step) => void deps.repo.recordProductLookupStep({ lookupId: row.id, step }).catch(() => false),
             onPath: (p) => void (path = p),
+            onTitleFetch: (o) => void (titleFetch = o),
           })
         : await deps.extractProductText(row.input, { ai, timeoutMs: PRODUCT_LOOKUP_BUDGET_MS });
   } catch (e) {
@@ -137,7 +139,7 @@ export async function runProductLookup(deps: Deps, row: ProductLookupRow): Promi
     result = UNAVAILABLE;
   }
   const out = await finish(deps, row, result);
-  deps.log.info("product lookup finished", { lookupId: row.id, roomId: row.roomId, ok: result.ok, via: result.ok ? result.via : null, path, durationMs: Date.now() - started, stored: out.kind });
+  deps.log.info("product lookup finished", { lookupId: row.id, roomId: row.roomId, ok: result.ok, via: result.ok ? result.via : null, path, titleFetch, durationMs: Date.now() - started, stored: out.kind });
   return { state: result.ok ? "done" : "failed" };
 }
 

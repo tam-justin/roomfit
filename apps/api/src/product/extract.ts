@@ -26,6 +26,8 @@ export interface ProductDeps {
   onStep?: (step: "search") => void;
   /** Told which step answered (for the log line). */
   onPath?: (path: ProductPath) => void;
+  /** Told how the title read went (for the log line). */
+  onTitleFetch?: (outcome: TitleFetch) => void;
   now?: () => number;
 }
 
@@ -259,46 +261,57 @@ function pageTitle(html: string): string | null {
 
 /**
  * A size read by code from a product page title such as `BILLY white bookcase, 31 1/2x11x79 1/2"  - IKEA`: the
- * size is the last comma-separated part, the name what comes before it. Null when it doesn't parse or a side is
- * outside {@link MIN_SIDE_M}..{@link MAX_SIDE_M} (the model's page read then decides).
+ * size is the part after the last comma that's followed by a space (so a decimal comma, `39,75x28x202 cm`, stays
+ * in the number), the name what comes before it. Null when it doesn't parse or a side is outside
+ * {@link MIN_SIDE_M}..{@link MAX_SIDE_M} (the model's page read then decides).
  */
 export function readTitleSize(html: string): { name: string; size: [number, number, number]; sourceUnits: string } | null {
   const title = pageTitle(html)?.replace(/\s*[-–|]\s*IKEA\s*$/i, "");
   if (!title) return null;
-  const cut = title.lastIndexOf(",");
+  const cut = Math.max(-1, ...[...title.matchAll(/,\s/g)].map((m) => m.index));
   const parsed = parseProductSize(cut > 0 ? title.slice(cut + 1) : title);
   if (!parsed || parsed.size.some((v) => !(v >= MIN_SIDE_M && v <= MAX_SIDE_M))) return null;
   return { name: (cut > 0 ? title.slice(0, cut).trim() : "") || "Product", size: parsed.size, sourceUnits: parsed.units };
 }
 
-/** IKEA sends stale, wrong and series product links to category pages; a product page's path has a `/p/` part. */
-const isProductPage = (u: URL) => TITLE_FIRST_HOSTS.has(u.hostname) && /\/p\/[^/]+/.test(u.pathname);
+/** A product page's path has a `/p/` part; category and series pages have `/cat/` or `/series/`. */
+const isProductPage = (u: URL) => /\/p\/[^/]+/.test(u.pathname);
+const isListPage = (u: URL) => /\/(cat|series)\//.test(u.pathname);
+
+/** How the title read went (logged): answered or fetched fine, a non-2xx status, no page, no usable size, not tried. */
+export type TitleFetch = "ok" | "status" | "failed" | "nosize" | "skipped";
 
 /**
  * The code-only first step for {@link TITLE_FIRST_HOSTS}: fetch the page and read its title. A result when the
- * title gives a size, or when the link lands on a page that isn't one product; null to go on to the model.
+ * title gives a size, or when the link lands on a list of products (a category or series page, or a product link
+ * redirected off `/p/`: IKEA does that for stale, wrong and series links); no result to go on to the model.
  */
-async function readByTitle(deps: ProductDeps, page: URL, timeoutMs: number): Promise<{ result: ProductResult; path: ProductPath } | null> {
+async function readByTitle(deps: ProductDeps, page: URL, timeoutMs: number): Promise<{ outcome: TitleFetch; result?: ProductResult; path?: ProductPath }> {
   const got = await deps.fetchPage(page.href, { timeoutMs }).catch(() => null);
-  if (!got || got.status < 200 || got.status >= 300) return null;
+  if (!got) return { outcome: "failed" };
+  if (got.status < 200 || got.status >= 300) return { outcome: "status" };
   let final: URL;
   try {
     final = new URL(got.finalUrl);
   } catch {
-    return null;
+    return { outcome: "failed" };
   }
-  if (!isProductPage(final)) return { result: typed(NOT_ONE_PRODUCT_REASON, true), path: "category" };
-  const t = readTitleSize(got.html);
-  return t ? { result: { ok: true, via: "page", name: t.name, size: t.size, sourceUnits: t.sourceUnits, variant: null }, path: "title" } : null;
+  if (TITLE_FIRST_HOSTS.has(final.hostname) && (isListPage(final) || (isProductPage(page) && !isProductPage(final)))) {
+    return { outcome: "ok", result: typed(NOT_ONE_PRODUCT_REASON, true), path: "category" };
+  }
+  const t = isProductPage(final) ? readTitleSize(got.html) : null;
+  if (!t) return { outcome: "nosize" };
+  return { outcome: "ok", result: { ok: true, via: "page", name: t.name, size: t.size, sourceUnits: t.sourceUnits, variant: null }, path: "title" };
 }
 
 /**
  * Read a product's size from an allowlisted shop page, per store:
  * - IKEA ({@link TITLE_FIRST_HOSTS}) first fetches the page itself (at most {@link TITLE_FETCH_MS}, counted against
- *   the budget) and reads the size from its `<title>` with code. A link that lands on a page that isn't one
- *   product (IKEA redirects stale, wrong and series links to category pages) asks for the product's own link.
- *   A failed, blocked or timed-out fetch, or a title without a usable size, goes on to the model's page read
- *   below with the budget that's left;
+ *   the budget) and reads the size from its `<title>` with code. A link that lands on a list of products (a
+ *   `/cat/` or `/series/` page, or a `/p/` link redirected off `/p/`: IKEA does that for stale, wrong and series
+ *   links) asks for the product's own link. A failed, blocked or timed-out fetch, any other page (home page,
+ *   locale chooser, bot check) or a title without a usable size goes on to the model's page read below with the
+ *   budget that's left;
  * - stores that block automated reading ({@link SEARCH_FIRST_HOSTS}, Amazon) skip the page and search the web
  *   for the product identifier taken from the URL (Gemini Google Search grounding) with the whole budget;
  * - other stores (IKEA) read the page with Gemini URL Context with the whole budget, and search only when the
@@ -318,6 +331,7 @@ export async function extractProduct(url: string, deps: ProductDeps): Promise<Pr
   const path = (p: ProductPath) => deps.onPath?.(p);
 
   if (firstStep(page) === "search") {
+    deps.onTitleFetch?.("skipped");
     path("search");
     if (!id) return typed(`${store} blocks automatic reading. ${pasteOrType}`, true);
     const found = await searchSize(deps, page, id, store, deps.timeoutMs);
@@ -326,10 +340,13 @@ export async function extractProduct(url: string, deps: ProductDeps): Promise<Pr
 
   if (TITLE_FIRST_HOSTS.has(page.hostname)) {
     const byTitle = await readByTitle(deps, page, Math.min(TITLE_FETCH_MS, deps.timeoutMs));
-    if (byTitle) {
+    deps.onTitleFetch?.(byTitle.outcome);
+    if (byTitle.result && byTitle.path) {
       path(byTitle.path);
       return byTitle.result;
     }
+  } else {
+    deps.onTitleFetch?.("skipped");
   }
 
   path("page");

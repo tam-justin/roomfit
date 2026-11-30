@@ -72,11 +72,43 @@ describe("createPageFetcher", () => {
     }
   });
 
-  it("cuts the body at maxBytes", async () => {
-    const chunk = new TextEncoder().encode("a".repeat(400));
-    const { get } = make([{ status: 200, body: [chunk, chunk, chunk] }], 1000);
-    const out = await get(IKEA, { timeoutMs: 1000 });
+  it("cuts the body at maxBytes while streaming: a body that never ends stops being read and is cancelled", async () => {
+    let pulls = 0;
+    let cancelled = false;
+    const endless = new ReadableStream<Uint8Array>(
+      {
+        pull(c) {
+          pulls++;
+          c.enqueue(new TextEncoder().encode("a".repeat(400)));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const get = createPageFetcher({ allowedHosts: ["www.ikea.com"], maxBytes: 1000, fetch: (async () => new Response(endless, { status: 200 })) as unknown as typeof fetch });
+    const out = await get(IKEA, { timeoutMs: 5000 });
     expect(out?.html).toHaveLength(1000);
+    expect(cancelled).toBe(true);
+    expect(pulls).toBeLessThanOrEqual(4);
+  });
+
+  it("gives null when the headers arrive but the body never finishes within the timeout", async () => {
+    const stalled = (signal: AbortSignal) =>
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(new TextEncoder().encode("<title>BILLY"));
+          signal.addEventListener("abort", () => c.error(signal.reason));
+        },
+      });
+    const get = createPageFetcher({
+      allowedHosts: ["www.ikea.com"],
+      fetch: (async (_u: URL, init: RequestInit) => new Response(stalled(init.signal!), { status: 200 })) as unknown as typeof fetch,
+    });
+    const started = Date.now();
+    expect(await get(IKEA, { timeoutMs: 50 })).toBeNull();
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 
   it("returns non-2xx pages as they are (the caller decides)", async () => {

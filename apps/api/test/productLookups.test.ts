@@ -247,9 +247,9 @@ describe("product lookups", () => {
       });
       expect(fetched).toHaveLength(2);
       const finished = t2.log.lines.filter((l) => l.msg === "product lookup finished");
-      expect(finished.map((l) => [l.ok, l.via, l.path])).toEqual([
-        [true, "page", "title"],
-        [false, null, "category"],
+      expect(finished.map((l) => [l.ok, l.via, l.path, l.titleFetch])).toEqual([
+        [true, "page", "title", "ok"],
+        [false, null, "category", "ok"],
       ]);
       expect(JSON.stringify(t2.log.lines)).not.toContain("secret page text");
     } finally {

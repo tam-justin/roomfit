@@ -19,6 +19,9 @@ export const PAGE_MAX_REDIRECTS = 5;
 /** A common desktop browser's User-Agent (no personal data). */
 export const PAGE_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
+/** The only hosts the runtime's fetcher may reach (stores whose title carries the size), whatever the product allowlist says. */
+export const PAGE_FETCH_HOSTS: readonly string[] = ["www.ikea.com"];
+
 /** A fetcher that never fetches (no providers configured, tests, the e2e test server). */
 export const noPageFetch: PageFetcher = async () => null;
 

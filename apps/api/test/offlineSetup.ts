@@ -40,17 +40,22 @@ async function answers(url: string): Promise<boolean> {
 
 async function assertNoProviders(base: string): Promise<void> {
   const r = await fetch(`${base}/status`);
-  const body = (await r.json()) as { checks?: { scanWorker?: { configured?: boolean }; ai?: { configured?: boolean } } };
+  const body = (await r.json()) as { checks?: { scanWorker?: { configured?: boolean }; ai?: { configured?: boolean }; pageFetch?: { configured?: boolean } } };
   const worker = body.checks?.scanWorker?.configured;
   const ai = body.checks?.ai?.configured;
-  if (worker !== false || ai !== false) {
-    throw new Error(`serverless offline has a scan worker or AI configured (scanWorker.configured=${worker}, ai.configured=${ai}); refusing to run tests that could call paid services`);
+  const pageFetch = body.checks?.pageFetch?.configured;
+  if (worker !== false || ai !== false || pageFetch !== false) {
+    throw new Error(
+      `serverless offline has a scan worker, AI or product page fetch configured (scanWorker.configured=${worker}, ai.configured=${ai}, pageFetch.configured=${pageFetch}); refusing to run tests that could call paid services or the internet`,
+    );
   }
 }
 
 export default async function setup() {
   const env: NodeJS.ProcessEnv = { ...process.env, ...TEST_ENV, OFFLINE_PORT: String(OFFLINE_PORT), OFFLINE_LAMBDA_PORT: String(OFFLINE_LAMBDA_PORT) };
   for (const k of NO_PROVIDERS) env[k] = "";
+  // Explicitly off: blank would mean the default (on) and the smoke test's IKEA link would reach ikea.com.
+  env.PRODUCT_PAGE_FETCH = "off";
   // A server left over from an earlier run would answer /health and the tests would run against its old code.
   if (await answers(`http://127.0.0.1:${OFFLINE_PORT}/health`)) {
     throw new Error(`Something already answers on port ${OFFLINE_PORT} (an old serverless offline?). Stop it first: lsof -nP -iTCP:${OFFLINE_PORT} -sTCP:LISTEN`);
