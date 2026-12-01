@@ -73,6 +73,13 @@ SECRETS = [modal.Secret.from_dict({"HF_TOKEN": _hf_token})] if _hf_token else []
 # If none is free, Modal tries the next one in the list.
 BIG_GPU = ["L40S", "A100-40GB"]
 SMALL_GPU = ["L4", "A10G", "L40S"]
+# (Nov 30) one card type only: on A100 vs L40S the same video gives a different
+# point cloud (floor tilt 1.8 vs 1.6 deg on IMG_3401, 6.0 vs 5.8 on IMG_1476) and
+# different walls; L40S matched the reference room shape better (IMG_1476)
+MAPANYTHING_GPU = "L40S"
+# SpatialLM: A10 family only (the "A10G" type can land on an A10 or A10G card;
+# results.json "gpus"/"layout_gpu" records which)
+SPATIALLM_GPU = "A10G"
 
 # ---------------------------------------------------------------------------
 # Software images (built once by Modal, then reused)
@@ -265,7 +272,7 @@ def pick_frames(run_id: str, video_name: str, n_frames: int, candidates_per_seco
 # ---------------------------------------------------------------------------
 
 
-@app.function(image=mapanything_image, gpu=BIG_GPU, volumes={CACHE: storage}, secrets=SECRETS, timeout=1800)
+@app.function(image=mapanything_image, gpu=MAPANYTHING_GPU, volumes={CACHE: storage}, secrets=SECRETS, timeout=1800)
 def run_mapanything(run_id: str) -> dict:
     import numpy as np
     import torch
@@ -480,7 +487,7 @@ def run_cubify(run_id: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-@app.function(image=spatiallm_image, gpu=SMALL_GPU, volumes={CACHE: storage}, secrets=SECRETS, cpu=4, memory=16384, timeout=1800)
+@app.function(image=spatiallm_image, gpu=SPATIALLM_GPU, volumes={CACHE: storage}, secrets=SECRETS, cpu=4, memory=16384, timeout=1800)
 def detect_layout(run_id: str, title: str, spatiallm_model: str, timings: dict, keep_files: bool,
                   furniture_method: str = "outlines", app_only: bool = False) -> dict:
     """app_only=True (the Roomfit app): build only the furniture versions the app uses ("per-frame
