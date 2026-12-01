@@ -524,7 +524,8 @@ def parse_layout(text: str) -> dict:
 
 def scale_layout(layout: dict, f: float) -> dict:
     out = json.loads(json.dumps(layout))
-    for w in out["walls"]:
+    # (Nov 30) walls_before_fix too, so rewall can replay it against the scaled room_points.ply
+    for w in out["walls"] + out.get("walls_before_fix", []):
         w["a"] = [v * f for v in w["a"]]
         w["b"] = [v * f for v in w["b"]]
         w["height"] *= f
@@ -2229,8 +2230,12 @@ def _wall_points_offset(pts: np.ndarray, a: np.ndarray, d: np.ndarray, n: np.nda
 
 
 def refit_walls(walls: list[dict], pts: np.ndarray, search: float = 0.30, z_band: tuple = (1.6, 2.4),
-                end_trim: float = 0.20, max_shift: float = 0.25) -> tuple[list[dict], list[str]]:
-    """Slide each wall (keeping its direction) onto the layer of scan points
+                end_trim: float = 0.20, max_shift: float = 0.25,
+                refused: list | None = None) -> tuple[list[dict], list[str]]:
+    """refused (Nov 30): if a list is given, (id, offset the points asked for along
+    the wall's normal n = left of a->b, scan point count) is appended for each wall
+    whose point fit was refused ("too far, ignored").
+    Slide each wall (keeping its direction) onto the layer of scan points
     that forms it, then recompute every corner as the meeting point of the two
     neighbouring walls. Only works on a closed chain of walls (wall i ends
     where wall i+1 starts), which is what clean_walls produces; otherwise the
@@ -2254,8 +2259,11 @@ def refit_walls(walls: list[dict], pts: np.ndarray, search: float = 0.30, z_band
         if abs(off) > max_shift or (abs(off) > 0.15 and cnt < 1000):
             # (Nov 26) a barely seen wall's "layer" is usually furniture or an open
             # door, not the wall, so it may not drag the wall far
+            off_seen = off  # along n (Nov 30: kept for fix_wall_chain rule 3)
             notes.append(f"W{w['id']}: point fit said move {off * 100:+.0f} cm, too far, ignored")
             off = 0.0
+            if refused is not None:
+                refused.append((w["id"], float(off_seen), int(cnt)))
         elif cnt >= 50:
             notes.append(f"W{w['id']}: moved {off * 100:+.1f} cm onto its points ({cnt} points, "
                          f"layer {blur * 100:.0f} cm thick{', blurry: middle used, marked approximate' if blur > WALL_BLUR_LIMIT else ''})")
@@ -2295,7 +2303,8 @@ def _intersect(p1, d1, p2, d2):
 
 
 def fix_wall_chain(walls: list[dict], pts: np.ndarray, snap_deg: float = 10.0, jog_len: float = 0.5,
-                   jog_points: int = 1000, jog_depth: float = 0.6) -> tuple[list[dict], list[str]]:
+                   jog_points: int = 1000, jog_depth: float = 0.6,
+                   openings: list | None = None) -> tuple[list[dict], list[str]]:
     """Room-shape cleanup that knows nothing about the room (added Nov 26, 2026).
     Runs refit_walls, then two general rules, then refit_walls again:
       1. Nearly straight walls: a wall within snap_deg of the room's axes is turned
@@ -2307,8 +2316,17 @@ def fix_wall_chain(walls: list[dict], pts: np.ndarray, snap_deg: float = 10.0, j
          become one, placed where the better-seen of the two was. This is what
          happens when one stretch of a wall is hidden (behind a dresser, an open
          door) and SpatialLM puts that stretch on the furniture front instead.
-    Walls are renumbered W0.. afterwards."""
-    first, notes = refit_walls(walls, pts)
+    Walls are renumbered W0.. afterwards. openings (Nov 30): lists of doors/windows
+    (dicts with "wall_id"); their wall ids are moved to the new numbers in place,
+    so a door never points at a wall that was joined into another.
+      3. (Nov 30) Unplaced walls: a long wall whose own points couldn't place it
+         (refit refused the move) and that continues a parallel wall across only
+         short walls, within jog_depth of that wall's line, is put on that line.
+         The short walls are kept; a wall the scan placed itself never moves.
+         (IMG_3408: the door wall, mostly door opening, sat 25 cm out in empty
+         space beside a pillar.)"""
+    refused1 = []
+    first, notes = refit_walls(walls, pts, refused=refused1)
     if any("not a closed chain" in s for s in notes):
         return first, notes
     segs = []
@@ -2380,9 +2398,135 @@ def fix_wall_chain(walls: list[dict], pts: np.ndarray, snap_deg: float = 10.0, j
     if renum:
         notes.append("walls renumbered: " + ", ".join(renum))
     if not any(s["ids"] != [w["id"]] for s, w in zip(segs, walls)) and not any("straightened" in x for x in notes):
-        return first, notes
-    final, notes2 = refit_walls(chain, pts)
-    return final, [x for x in notes if "straightened" in x or "jog" in x or "renumbered" in x] + notes2
+        return _place_unplaced(first, refused1, notes, jog_len, jog_points, jog_depth), notes
+    # doors/windows follow their wall to its new number (callers then run
+    # resettle_items, which puts each one on its wall's line or the next wall)
+    new_id = {old: q for q, s in enumerate(segs) for old in s["ids"]}
+    for group in openings or []:
+        for o in group:
+            if o.get("wall_id") in new_id and new_id[o["wall_id"]] != o["wall_id"]:
+                notes.append(f"door/window {o.get('id')}: wall W{o['wall_id']} is now W{new_id[o['wall_id']]}")
+                o["wall_id"] = new_id[o["wall_id"]]
+    refused2 = []
+    final, notes2 = refit_walls(chain, pts, refused=refused2)
+    final = _place_unplaced(final, refused2, notes2, jog_len, jog_points, jog_depth)
+    return final, [x for x in notes if "straightened" in x or "jog" in x or "renumbered" in x or "is now W" in x] + notes2
+
+
+def _place_unplaced(walls: list[dict], refused: list, notes: list[str], jog_len: float,
+                    jog_points: int, jog_depth: float) -> list[dict]:
+    """Rule 3 of fix_wall_chain (Nov 30, 2026). walls: a closed chain;
+    refused: (id, offset along the wall's normal the points asked for, points)
+    for each wall whose refit was refused. A barely-seen long wall u moves onto
+    the line of a long parallel wall j it continues across short walls only when
+      - the short walls between go out AND back (a pillar/bump, not one step),
+      - the scan points asked for about the same move (same direction, within
+        agree m) - the points say "about X that way" and j's line is X that way,
+      - no short wall ends up shorter than 2 cm or turned around.
+    Only u's two corners change; u is marked approximate. Appends a note per
+    moved wall and returns a new list (input unchanged)."""
+    import copy
+    n = len(walls)
+    if n < 4 or not refused:
+        return walls
+    agree, bump_min = 0.08, 0.05
+    pos = {w["id"]: q for q, w in enumerate(walls)}
+    asked = {pos[i]: (off, c) for i, off, c in refused if i in pos}
+
+    def geom(w):
+        a, b = np.array(w["a"][:2], float), np.array(w["b"][:2], float)
+        L = float(np.linalg.norm(b - a)) or 1e-6
+        return a, b, (b - a) / L, L
+
+    def corner(p0, d0, p1, d1, old):
+        if abs(d0[0] * d1[1] - d0[1] * d1[0]) < 0.2:  # nearly parallel: old corner put on both lines
+            return ((p0 + d0 * float((old - p0) @ d0)) + (p1 + d1 * float((old - p1) @ d1))) / 2
+        return _intersect(p0, d0, p1, d1)
+
+    out = copy.deepcopy(walls)
+    G = [geom(w) for w in out]
+    cnt = [w.get("scan_points") or 0 for w in out]
+    short = [G[i][3] < jog_len and cnt[i] < jog_points for i in range(n)]
+    for u in sorted(asked):
+        off, c_u = asked[u]
+        if short[u] or c_u >= jog_points:
+            continue
+        au, bu, du, Lu = G[u]
+        best = None
+        for step in (1, -1):  # over the short walls after it, then before it
+            mids, j = [], (u + step) % n
+            while short[j] and len(mids) < n - 3:
+                mids.append(j)
+                j = (j + step) % n
+            if not mids or j == u or short[j] or j in asked or G[j][3] < jog_len:
+                continue
+            aj, bj, dj, _ = G[j]
+            if abs(du[0] * dj[1] - du[1] * dj[0]) > math.sin(math.radians(10)) or float(du @ dj) < 0:
+                continue
+            nrm = np.array([-dj[1], dj[0]])
+            depth = float(((au + bu) / 2 - aj) @ nrm)  # u's line relative to j's
+            move = -depth  # along nrm, which is u's own normal (same direction)
+            if not (0.03 < abs(depth) <= jog_depth) or move * off <= 0 or abs(abs(move) - abs(off)) > agree:
+                continue
+            # both ends must move about what the points asked (u is turned onto j's direction)
+            if any(abs(abs(float((e - aj) @ nrm)) - abs(off)) > agree for e in (au, bu)):
+                continue
+            # the neighbour on the far side must cross u's new line cleanly
+            far = (u - step) % n
+            if abs(G[far][2][0] * dj[1] - G[far][2][1] * dj[0]) < 0.2:
+                continue
+            steps = [float((G[m][1] - G[m][0]) @ nrm) for m in mids]
+            if not (any(s >= bump_min for s in steps) and any(s <= -bump_min for s in steps)):
+                continue
+            if best is None or abs(abs(move) - abs(off)) < best[0]:
+                best = (abs(abs(move) - abs(off)), j, depth, nrm, dj)
+        if best is None:
+            continue
+        _, j, depth, nrm, dj = best
+        p_new = (au + bu) / 2 - nrm * depth
+        prv, nxt = (u - 1) % n, (u + 1) % n
+        ap, bp, dp, _ = G[prv]
+        an, bn, dn, _ = G[nxt]
+        c0 = corner(ap, dp, p_new, dj, au)
+        c1 = corner(p_new, dj, an, dn, bu)
+        # neighbours must keep a real length and their direction
+        if (float((c0 - ap) @ dp) < 0.02 or float((bn - c1) @ dn) < 0.02 or float((c1 - c0) @ du) < 0.02):
+            continue
+        out[prv]["b"] = [float(c0[0]), float(c0[1])] + list(out[prv]["b"][2:])
+        out[u]["a"] = [float(c0[0]), float(c0[1])] + list(out[u]["a"][2:])
+        out[u]["b"] = [float(c1[0]), float(c1[1])] + list(out[u]["b"][2:])
+        out[nxt]["a"] = [float(c1[0]), float(c1[1])] + list(out[nxt]["a"][2:])
+        out[u]["approximate"] = True
+        for q in (prv, u, nxt):
+            G[q] = geom(out[q])
+            short[q] = G[q][3] < jog_len and cnt[q] < jog_points
+        notes.append(f"W{out[u]['id']}: its scan points couldn't place it (they asked for {off * 100:+.0f} cm); "
+                     f"put on W{out[j]['id']}'s line ({-depth * 100:+.0f} cm), the pillar/bump walls between kept")
+    return out
+
+
+def _wall_beside_box(b: dict, w: dict, max_gap: float = 0.6, max_deg: float = 15.0) -> bool:
+    """True when wall w runs parallel to one side of box b (within max_deg) and
+    that side is within max_gap of the wall's line, alongside the wall (Nov 30)."""
+    a, e = np.array(w["a"][:2], float), np.array(w["b"][:2], float)
+    L = float(np.linalg.norm(e - a))
+    if L < 1e-6:
+        return False
+    u = (e - a) / L
+    ang = math.atan2(u[1], u[0]) - b.get("angle", 0.0)
+    off = abs((math.degrees(ang) + 45) % 90 - 45)  # how far the wall is from the box's axes
+    if off > max_deg:
+        return False
+    c = np.array(b["center"][:2], float)
+    sx, sy = b["size"][0] / 2, b["size"][1] / 2
+    # the box half-extent across the wall
+    ca, sa = abs(math.cos(ang)), abs(math.sin(ang))
+    half_across = sx * sa + sy * ca
+    half_along = sx * ca + sy * sa
+    rel = c - a
+    gap = abs(float(rel @ np.array([-u[1], u[0]]))) - half_across
+    t = float(rel @ u)
+    return gap <= max_gap and -half_along - max_gap <= t <= L + half_along + max_gap
 
 
 def resettle_items(layout: dict, walls: list[dict]) -> tuple[dict, list[str]]:
@@ -2405,6 +2549,14 @@ def resettle_items(layout: dict, walls: list[dict]) -> tuple[dict, list[str]]:
             if m:
                 ids = [int(x) for x in re.findall(r"W(\d+)", m.group(1))]
         if ids and all(i in byid for i in ids):
+            # (Nov 30) the ids come from the walls Gemini saw; if walls were renumbered
+            # differently since, W3 may now be another wall. Only re-snap to walls that
+            # are still beside the box (parallel to a side, within 60 cm of it).
+            far = [i for i in ids if not _wall_beside_box(b, byid[i])]
+            if far:
+                notes.append(f"{b.get('label')} {b['id']}: not re-snapped; W{', W'.join(map(str, far))} "
+                             f"is no longer beside it (walls renumbered?)")
+                continue
             old = list(b["center"][:2])
             nb, _ = snap_to_walls(b, walls, ids)
             moved = math.dist(old, nb["center"][:2])

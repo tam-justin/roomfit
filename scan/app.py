@@ -160,9 +160,12 @@ def orchestrate(job_id: str, request: dict):
 
     step_times: dict = {}
     state = {"step": "frames", "t": time.time()}
+    # gpus / cost_estimate_usd / review_skipped go into every status write once known: GET /status can mark the job done
+    # from a copy read before the final write (js.reconcile), and that copy must already carry them
+    known: dict = {}
 
     def set_status(**changes):
-        js.update_status(IO, job_id, function_call_id=me, timings=step_times, **changes)
+        js.update_status(IO, job_id, function_call_id=me, timings=step_times, **{**known, **changes})
         io_vol.commit()
 
     def begin(step: str):
@@ -225,6 +228,7 @@ def orchestrate(job_id: str, request: dict):
         info = json.loads(files["results.json"])
         gpus["SpatialLM"] = gpus["Compare, straighten and report"] = info.get("layout_gpu", "L4")
         cost, _ = roomtest.estimate_cost(info["timings"], gpus)
+        known.update(gpus=dict(gpus), cost_estimate_usd=round(cost, 3))  # the card each step ran on
         print(f"{len(info['layout']['walls'])} walls, {len(info['layout']['boxes'])} furniture boxes.")
 
         # ---- review (gemini_review.py --vertex; any failure -> review_skipped) ----
@@ -246,6 +250,7 @@ def orchestrate(job_id: str, request: dict):
         if review_skipped:
             (work / "results_gemini.json").unlink(missing_ok=True)  # rewall then keeps the un-reviewed boxes
             print(f"Gemini review skipped: {review_error}")
+        known.update(cost_estimate_usd=round(cost, 3), review_skipped=review_skipped)
 
         # ---- cleanup (rewall.py <run>) ----
         begin("cleanup")
@@ -256,6 +261,7 @@ def orchestrate(job_id: str, request: dict):
         if review_error:
             result["review_error"] = review_error
         result["job_id"] = job_id
+        result["gpus"] = dict(gpus)  # same video + same cards = same room; differing cards explain drift
         od = js.out_dir(IO, job_id)
         od.mkdir(parents=True, exist_ok=True)
         (od / "results.json").write_text(json.dumps(result, indent=1, default=float))

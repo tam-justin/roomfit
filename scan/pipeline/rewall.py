@@ -83,6 +83,20 @@ def remap_orientation(boxes, old_walls, new_walls):
             o["faces"] = {"kind": "wall", "id": nid} if nid is not None else {"kind": "none", "id": None}
 
 
+def nearest_wall(center, walls):
+    """Id of the wall closest to a door/window center (as clean_walls assigns them)."""
+    c = np.array(center[:2], float)
+    best, best_d = None, 1e9
+    for w in walls:
+        a, b = np.array(w["a"][:2], float), np.array(w["b"][:2], float)
+        ab = b - a
+        t = np.clip(np.dot(c - a, ab) / max(float(np.dot(ab, ab)), 1e-9), 0, 1)
+        d = float(np.linalg.norm(a + t * ab - c))
+        if d < best_d:
+            best, best_d = w["id"], d
+    return best
+
+
 def main(run):
     run = os.path.normpath(run)
     out = run + "-rewall"
@@ -90,10 +104,36 @@ def main(run):
     res = json.load(open(os.path.join(run, "results.json")))
     pts = read_ply(os.path.join(run, "room_points.ply"))
     old_walls = copy.deepcopy(res["layout"]["walls"])  # the walls Gemini's answer refers to
-    walls, notes = rt.fix_wall_chain(copy.deepcopy(res["layout"]["walls"]), pts)
+    gem = os.path.join(run, "results_gemini.json")
+    g = json.load(open(gem)) if os.path.exists(gem) else {}
+    # (Nov 30) doors/windows of both files follow their walls if they are renumbered
+    openings = [res["layout"].get(k, []) for k in ("doors", "windows")] + [g.get(k, []) for k in ("doors", "windows")]
+    start = res["layout"]["walls"]
+    from_raw = bool(res["layout"].get("walls_before_fix"))
+    if from_raw:
+        # (Nov 30) the scan already ran the wall cleanup; running it again on its own
+        # output is not a no-op (IMG_3408: a 2nd pass merged a pillar and the door
+        # wall into one wall), so start again from the walls the scan cleaned
+        # (SpatialLM's walls after clean_walls, before fix_wall_chain)
+        start = res["layout"]["walls_before_fix"]
+        ids = {w["id"] for w in start}
+        for group in openings:
+            for o in group:
+                # the scan job's own assignment when saved; else the nearest wall
+                # (Gemini-added doors, runs made before Nov 30)
+                pre = o.get("wall_id_before_fix")
+                o["wall_id"] = pre if pre in ids else nearest_wall(o["center"], start)
+    walls, notes = rt.fix_wall_chain(copy.deepcopy(start), pts, openings=openings)
+    if not from_raw and any(k in x for x in res["layout"].get("wall_fit_notes") or []
+                            for k in ("straightened", "jog", "renumbered")):
+        notes.insert(0, "WARNING: this run has no walls_before_fix, so its already-cleaned walls were "
+                        "cleaned again; a 2nd pass can change the room shape (e.g. merge a pillar)")
     res["layout"]["walls"] = walls
     res["layout"]["wall_fit_notes"] = notes
-    res["rewall_note"] = f"walls re-placed from {os.path.basename(run)} with rewall.py (Nov 26 wall rules: straighten + fake-jog removal)"
+    res["rewall_note"] = (f"walls re-placed from {os.path.basename(run)} with rewall.py (Nov 26 wall rules: straighten + fake-jog removal)"
+                          + ("; started from walls_before_fix (cleanup runs once)" if from_raw
+                             else "; WARNING: no walls_before_fix, already-cleaned walls cleaned again"
+                             if notes and notes[0].startswith("WARNING") else ""))
     json.dump(res, open(os.path.join(out, "results.json"), "w"), indent=1)
     ply_out = os.path.join(out, "room_points.ply")
     if not os.path.exists(ply_out):
@@ -102,9 +142,7 @@ def main(run):
         except OSError:
             shutil.copy(os.path.join(run, "room_points.ply"), ply_out)
     layout = dict(res["layout"])
-    gem = os.path.join(run, "results_gemini.json")
-    if os.path.exists(gem):  # show Gemini's furniture, as on floorplan_gemini.png
-        g = json.load(open(gem))
+    if g:  # show Gemini's furniture, as on floorplan_gemini.png
         layout.update({k: g[k] for k in ("boxes", "doors", "windows") if k in g})
     layout, item_notes = rt.resettle_items(layout, walls)  # Nov 26: furniture/doors follow the walls
     notes = notes + item_notes

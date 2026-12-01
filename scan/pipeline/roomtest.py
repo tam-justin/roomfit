@@ -73,6 +73,13 @@ SECRETS = [modal.Secret.from_dict({"HF_TOKEN": _hf_token})] if _hf_token else []
 # If none is free, Modal tries the next one in the list.
 BIG_GPU = ["L40S", "A100-40GB"]
 SMALL_GPU = ["L4", "A10G", "L40S"]
+# (Nov 30) one card type only: on A100 vs L40S the same video gives a different
+# point cloud (floor tilt 1.8 vs 1.6 deg on IMG_3401, 6.0 vs 5.8 on IMG_1476) and
+# different walls; L40S matched the reference room shape better (IMG_1476)
+MAPANYTHING_GPU = "L40S"
+# SpatialLM: A10 family only (the "A10G" type can land on an A10 or A10G card;
+# results.json "gpus"/"layout_gpu" records which)
+SPATIALLM_GPU = "A10G"
 
 # ---------------------------------------------------------------------------
 # Software images (built once by Modal, then reused)
@@ -265,7 +272,7 @@ def pick_frames(run_id: str, video_name: str, n_frames: int, candidates_per_seco
 # ---------------------------------------------------------------------------
 
 
-@app.function(image=mapanything_image, gpu=BIG_GPU, volumes={CACHE: storage}, secrets=SECRETS, timeout=1800)
+@app.function(image=mapanything_image, gpu=MAPANYTHING_GPU, volumes={CACHE: storage}, secrets=SECRETS, timeout=1800)
 def run_mapanything(run_id: str) -> dict:
     import numpy as np
     import torch
@@ -480,7 +487,7 @@ def run_cubify(run_id: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-@app.function(image=spatiallm_image, gpu=SMALL_GPU, volumes={CACHE: storage}, secrets=SECRETS, cpu=4, memory=16384, timeout=1800)
+@app.function(image=spatiallm_image, gpu=SPATIALLM_GPU, volumes={CACHE: storage}, secrets=SECRETS, cpu=4, memory=16384, timeout=1800)
 def detect_layout(run_id: str, title: str, spatiallm_model: str, timings: dict, keep_files: bool,
                   furniture_method: str = "outlines", app_only: bool = False) -> dict:
     """app_only=True (the Roomfit app): build only the furniture versions the app uses ("per-frame
@@ -532,8 +539,21 @@ def detect_layout(run_id: str, title: str, spatiallm_model: str, timings: dict, 
     layout_ref = rt.clean_walls(layout_ref)
     # put each wall on its own scan points and rebuild the corners; walls the camera
     # barely saw are marked "seen": False so the app can show them as estimated
-    layout_ref["walls"], wall_fit_notes = rt.fix_wall_chain(layout_ref["walls"], pts)
-    layout_ref["wall_fit_notes"] = wall_fit_notes
+    # (Nov 30) keep the walls before fix_wall_chain (SpatialLM's walls after clean_walls)
+    # so rewall can redo the cleanup once instead of cleaning cleaned walls; debug data,
+    # not for display
+    layout_ref["walls_before_fix"] = json.loads(json.dumps(layout_ref["walls"]))
+    for o in layout_ref.get("doors", []) + layout_ref.get("windows", []):
+        o["wall_id_before_fix"] = o.get("wall_id")  # so rewall replays this assignment exactly
+    layout_ref["walls"], wall_fit_notes = rt.fix_wall_chain(
+        layout_ref["walls"], pts, openings=[layout_ref.get("doors", []), layout_ref.get("windows", [])])
+    # (Nov 30) doors/windows onto their wall's line, or the next wall if they now hang
+    # past a corner - the same step rewall runs, so scan and rewall agree
+    settled, open_notes = rt.resettle_items({"doors": layout_ref.get("doors", []),
+                                             "windows": layout_ref.get("windows", []), "boxes": []},
+                                            layout_ref["walls"])
+    layout_ref["doors"], layout_ref["windows"] = settled["doors"], settled["windows"]
+    layout_ref["wall_fit_notes"] = wall_fit_notes + open_notes
 
     # --- furniture from outlines ------------------------------------------------
     furniture_note = None
@@ -950,6 +970,10 @@ def main(
     if info.get("spatiallm_error"):
         print("  WARNING: SpatialLM reported an error. See the end of report.md.")
     gpus["SpatialLM"] = gpus["Compare, straighten and report"] = info.get("layout_gpu", "L4")
+    # (Nov 30) keep the graphics card each step ran on: different card types give
+    # slightly different 3D points and walls for the same video
+    info["gpus"] = gpus
+    (dest / "results.json").write_text(json.dumps(info, indent=1))
     cost, rows = estimate_cost(info["timings"], gpus)
     print(f"  Estimated graphics card cost of this run: ${cost:.2f} "
           "(from measured times; Modal's Usage page has the exact amount)")
