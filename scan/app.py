@@ -160,7 +160,7 @@ def orchestrate(job_id: str, request: dict):
 
     step_times: dict = {}
     state = {"step": "frames", "t": time.time()}
-    # gpus / cost_estimate_usd go into every status write once known: GET /status can mark the job done
+    # gpus / cost_estimate_usd / review_skipped go into every status write once known: GET /status can mark the job done
     # from a copy read before the final write (js.reconcile), and that copy must already carry them
     known: dict = {}
 
@@ -250,7 +250,7 @@ def orchestrate(job_id: str, request: dict):
         if review_skipped:
             (work / "results_gemini.json").unlink(missing_ok=True)  # rewall then keeps the un-reviewed boxes
             print(f"Gemini review skipped: {review_error}")
-        known["cost_estimate_usd"] = round(cost, 3)
+        known.update(cost_estimate_usd=round(cost, 3), review_skipped=review_skipped)
 
         # ---- cleanup (rewall.py <run>) ----
         begin("cleanup")
