@@ -63,6 +63,22 @@ class TrimmedJob(unittest.TestCase):
                  if isinstance(t, ast.Name)}
         self.assertFalse({"da3_image", "sam3d_image"} & names)
 
+    def test_copy_has_only_the_steps_the_app_runs(self):
+        modal_fns = {n.name for n in ast.walk(self.roomtest) if isinstance(n, ast.FunctionDef)
+                     and any(isinstance(d, ast.Call) and getattr(d.func, "attr", None) == "function"
+                             for d in n.decorator_list)}
+        self.assertEqual(modal_fns, {"pick_frames", "run_mapanything", "find_furniture", "detect_layout",
+                                     "delete_run"})
+        names = {t.id for n in ast.walk(self.roomtest) if isinstance(n, ast.Assign) for t in n.targets
+                 if isinstance(t, ast.Name)}
+        self.assertFalse({"vda_image", "cubify_image", "boxer_image"} & names)
+        self.assertFalse((SCAN / "pipeline" / "cubify_boxes.py").exists())
+        self.assertFalse((SCAN / "pipeline" / "boxer_boxes.py").exists())
+        for module, gone in (("furniture", {"load_tracker", "track_items"}),
+                             ("roomtools", {"tracking_seeds", "tracked_to_detections"})):
+            tree = ast.parse((SCAN / "pipeline" / f"{module}.py").read_text())
+            self.assertFalse(gone & {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}, module)
+
 
 if __name__ == "__main__":
     unittest.main()
