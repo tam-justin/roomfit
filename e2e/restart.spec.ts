@@ -26,6 +26,10 @@ function startServer(): ChildProcess {
       S3_ACCESS_KEY: E2E_S3.accessKeyId,
       S3_SECRET_KEY: E2E_S3.secretAccessKey,
       WEB_ORIGIN: "http://localhost:5181",
+      // Same caps as the shared test server (playwright.config.ts): this database outlives runs, so the default
+      // global cap of 30 scans a day would start refusing this test after 30 local runs in one UTC day.
+      GLOBAL_DAILY_SCAN_CAP: "100000",
+      PRODUCT_PAGE_FETCH: "off",
       E2E_API_LOG: "",
     },
     stdio: ["ignore", "ignore", "pipe"],
