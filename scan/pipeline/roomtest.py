@@ -532,8 +532,21 @@ def detect_layout(run_id: str, title: str, spatiallm_model: str, timings: dict, 
     layout_ref = rt.clean_walls(layout_ref)
     # put each wall on its own scan points and rebuild the corners; walls the camera
     # barely saw are marked "seen": False so the app can show them as estimated
-    layout_ref["walls"], wall_fit_notes = rt.fix_wall_chain(layout_ref["walls"], pts)
-    layout_ref["wall_fit_notes"] = wall_fit_notes
+    # (Nov 30) keep the walls before fix_wall_chain (SpatialLM's walls after clean_walls)
+    # so rewall can redo the cleanup once instead of cleaning cleaned walls; debug data,
+    # not for display
+    layout_ref["walls_before_fix"] = json.loads(json.dumps(layout_ref["walls"]))
+    for o in layout_ref.get("doors", []) + layout_ref.get("windows", []):
+        o["wall_id_before_fix"] = o.get("wall_id")  # so rewall replays this assignment exactly
+    layout_ref["walls"], wall_fit_notes = rt.fix_wall_chain(
+        layout_ref["walls"], pts, openings=[layout_ref.get("doors", []), layout_ref.get("windows", [])])
+    # (Nov 30) doors/windows onto their wall's line, or the next wall if they now hang
+    # past a corner - the same step rewall runs, so scan and rewall agree
+    settled, open_notes = rt.resettle_items({"doors": layout_ref.get("doors", []),
+                                             "windows": layout_ref.get("windows", []), "boxes": []},
+                                            layout_ref["walls"])
+    layout_ref["doors"], layout_ref["windows"] = settled["doors"], settled["windows"]
+    layout_ref["wall_fit_notes"] = wall_fit_notes + open_notes
 
     # --- furniture from outlines ------------------------------------------------
     furniture_note = None
