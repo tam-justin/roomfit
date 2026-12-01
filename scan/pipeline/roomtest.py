@@ -970,6 +970,10 @@ def main(
     if info.get("spatiallm_error"):
         print("  WARNING: SpatialLM reported an error. See the end of report.md.")
     gpus["SpatialLM"] = gpus["Compare, straighten and report"] = info.get("layout_gpu", "L4")
+    # (Nov 30) keep the graphics card each step ran on: different card types give
+    # slightly different 3D points and walls for the same video
+    info["gpus"] = gpus
+    (dest / "results.json").write_text(json.dumps(info, indent=1))
     cost, rows = estimate_cost(info["timings"], gpus)
     print(f"  Estimated graphics card cost of this run: ${cost:.2f} "
           "(from measured times; Modal's Usage page has the exact amount)")
