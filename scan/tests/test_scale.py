@@ -74,6 +74,10 @@ class TrimmedJob(unittest.TestCase):
         self.assertFalse({"vda_image", "cubify_image", "boxer_image"} & names)
         self.assertFalse((SCAN / "pipeline" / "cubify_boxes.py").exists())
         self.assertFalse((SCAN / "pipeline" / "boxer_boxes.py").exists())
+        for module, gone in (("furniture", {"load_tracker", "track_items"}),
+                             ("roomtools", {"tracking_seeds", "tracked_to_detections"})):
+            tree = ast.parse((SCAN / "pipeline" / f"{module}.py").read_text())
+            self.assertFalse(gone & {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}, module)
 
 
 if __name__ == "__main__":

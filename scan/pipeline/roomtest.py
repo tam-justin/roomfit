@@ -627,7 +627,7 @@ def main(
                 timings[name] = res["seconds"]
                 gpus[name] = res["gpu"]
                 print(f"     {name} finished in {res['seconds']:.0f} s on {res['gpu']}.")
-            except Exception as e:  # a failed cross-check or furniture step shouldn't stop the test
+            except Exception as e:  # a failed furniture step shouldn't stop the test
                 if name == "MapAnything":
                     raise
                 print(f"     {name} FAILED ({type(e).__name__}: {e}). Continuing without it.")
