@@ -170,7 +170,10 @@ unknown `job_id` is `404`.
 
 `status.json` also holds `timings` (seconds per step), `cost_estimate_usd` (GPU time at Modal list
 prices from roomtest.py's `estimate_cost`, plus about $0.01 when Gemini ran; excludes container start-up
-and CPU), `function_call_id`, `created_at` and `updated_at`. Read it with
+and CPU), `gpus` (the card each step ran on, once the walls step is done), `function_call_id`, `created_at` and
+`updated_at`. `cost_estimate_usd`, `gpus` and `review_skipped` go into every status write once known, so a
+`/status` reconcile that saves an older copy over the final write keeps them. The final results.json also has
+`gpus`. Read it with
 `$MODAL volume get roomfit-scan-io /jobs/<job_id>/status.json -`.
 
 ### What the steps run
@@ -182,7 +185,7 @@ and CPU), `function_call_id`, `created_at` and `updated_at`. Read it with
 | walls | `detect_layout(..., app_only=True)` (SpatialLM walls/doors/windows, wall straightening, furniture boxes, review photos). Builds only the "per-frame outlines" boxes (the main result) and the "per-frame outlines + layout rules" copy the Gemini review checks |
 | furniture | write the result folder (results.json, room_points.ply, floorplan.png, review/) |
 | review | `gemini_review.review(run, VERTEX_PROJECT)`. Any failure or missing credentials sets `review_skipped: true` (plus `review_error` in results.json) and continues with the un-reviewed boxes |
-| cleanup | `rewall.main(run)`; adds `review_skipped` and `job_id` to its results.json and writes it plus floorplan.png to `/jobs/{job_id}/out/`, then PUTs them to `result_upload` if given (`Content-Type: application/json` / `image/png`) |
+| cleanup | `rewall.main(run)`; adds `review_skipped`, `job_id` and `gpus` to its results.json and writes it plus floorplan.png to `/jobs/{job_id}/out/`, then PUTs them to `result_upload` if given (`Content-Type: application/json` / `image/png`) |
 | done | status done; the input video is deleted (it is also deleted on any failure) |
 
 ## curl examples
@@ -268,7 +271,9 @@ true. Each change and Gemini's reason are listed in `gemini_changes.md`.
 
 Before Nov 28 a scan was about $0.20 and 8 minutes of GPU time once images and weights were cached; most
 of the saving from dropping Depth Anything 3 (L40S) and SAM 3D Objects (A100/L40S) is still to be measured on
-a real run. Now: L40S for MapAnything, L4 for the outline finder and SpatialLM. The Gemini review adds about
+a real run. Now: L40S for MapAnything and A10G (an A10 or A10G card) for SpatialLM, each pinned to that one card
+type since Nov 30 (different card types give slightly different point clouds and walls for the same video), and
+L4/A10G/L40S (first free) for the outline finder. The Gemini review adds about
 1 cent. The first deploy and first run take longer (image builds, weight downloads).
 Each scan is a paid run, so tests never call it (see `SCAN_WORKER=stub` in the app).
 Score a real run against the tape with
@@ -314,5 +319,12 @@ cd scan && ~/dev/CS486/roomfit-modal-test/.venv/bin/python -m unittest discover 
   middle of its top point layer. Each fitted box keeps `top_fit` (`raw_top`, `top`, `note`) so running it again
   changes nothing (the app ignores the key). Only these functions and the two call lines were merged; the archive's
   other differences (Depth Anything 3, `decide_scale`, ...) were not copied.
+- `pipeline/roomtools.py`, `pipeline/roomtest.py`, `pipeline/rewall.py` (Nov 30, 2026): the archive's walls-once
+  fix (IMG_3408 lost its pillar and door wall when rewall cleaned the scan's cleaned walls again). `detect_layout`
+  saves `layout.walls_before_fix` and each opening's `wall_id_before_fix`, then runs `resettle_items` on the doors
+  and windows; `rewall.py` starts again from `walls_before_fix` (with a warning note for runs without it);
+  `fix_wall_chain` takes `openings` and has rule 3 (`_place_unplaced`); `resettle_items` re-snaps a box only to
+  walls still beside it (`_wall_beside_box`). Also the archive's GPU pins (`MAPANYTHING_GPU`, `SPATIALLM_GPU`) and
+  its `info["gpus"]` line in `main`.
 - `pipeline/compare_walls.py`: also looks for `../tape/known_walls_<video>.csv`.
 - Everything else is copied unchanged.
