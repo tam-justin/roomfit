@@ -5,7 +5,7 @@ import { apiHandler, pathRouter } from "../http.js";
 
 /**
  * GET /health: cheap liveness, touches nothing. GET /status: readiness (db, storage, scan worker configured and
- * reachable, AI configured), cached 30 s so the status page can't hammer anything; never starts paid work.
+ * reachable, AI and product page fetch configured), cached 30 s so the status page can't hammer anything; never starts paid work.
  * Outside the VPC on AWS. The db check pings the `dbProbe` Lambda (`checkDb`: one ping, up to 10 s), which
  * connects to RDS with the same code and settings as `db`; it doesn't exercise the `db` Lambda itself (its name and
  * invoke permission), which the first database call of any API request does.
@@ -29,6 +29,7 @@ export function makeHealth(deps: Deps): ApiHandler {
         storage,
         scanWorker: { kind: deps.scanWorker.kind, configured: deps.scanWorker.configured(), reachable: workerReachable },
         ai: { configured: deps.aiConfigured },
+        pageFetch: { configured: deps.pageFetchConfigured },
       },
     };
     deps.statusCache = { at: Date.now(), body };

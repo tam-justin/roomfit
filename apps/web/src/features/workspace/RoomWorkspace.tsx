@@ -50,6 +50,7 @@ import {
   DropdownMenuTrigger,
 } from "../../components/ui/dropdown-menu";
 import { toast } from "../../components/ui/sonner";
+import { isSessionEnded } from "../../data/api";
 import { ThemeMenu } from "../../components/theme-menu";
 import { useMediaQuery, usePreferences } from "../../lib/preferences";
 import { isMac, isTypingTarget, cn } from "../../lib/utils";
@@ -71,6 +72,7 @@ import { ChatPanel } from "./ChatPanel";
 import { ReviewBanner } from "./ReviewBanner";
 import { CorrectSizeDialog, initialSizeDraft, RoomScaleNote, type SizeDraft } from "./CorrectSize";
 import { DoorsToggle, useDoorsOpen } from "../view3d/DoorsToggle";
+import { hasWebGL } from "../view3d/webgl";
 
 const Room3D = lazy(() => import("../view3d/Room3D"));
 
@@ -105,8 +107,11 @@ export interface RoomWorkspaceProps {
   headerActions?: ReactNode;
   /** Replaces the built-in assistant panel (the connected room page feeds messages). */
   renderChat?: (props: { onClose: () => void }) => ReactNode;
-  /** "Will it fit" size source (e.g. product link); `fill` puts a size into the typed fields. */
-  renderFitSizeSource?: (fill: (draft: FitDraft) => void) => ReactNode;
+  /**
+   * "Will it fit" size source (e.g. product link). `fill` puts a size into the typed fields; `clear` empties them.
+   * Both drop the spots found for the previous size, which no longer describe what the form shows.
+   */
+  renderFitSizeSource?: (fill: (draft: FitDraft) => void, clear: () => void) => ReactNode;
   /** Imperative access for the connected page: load a server layout, mark saved, place an item, flash items. */
   handleRef?: Ref<WorkspaceHandle>;
   /** Told whenever unsaved local edits appear or go away. */
@@ -119,11 +124,13 @@ export interface WorkspaceHandle {
   dirty(): boolean;
   /** Replace the room with a server copy (no local undo history, not dirty). */
   load(room: Room): void;
+  /** Apply `room` as one undoable, unsaved edit (e.g. restoring edits kept through a re-sign-in). */
+  edit(room: Room, label: string): void;
   /** Drop unsaved edits: back to the last saved layout (not dirty). */
   revert(): Promise<void>;
   /** The server now holds `room` (e.g. a conflict re-save); `from` is the editor room it was made from, if pruned. */
   markSaved(room: Room, from?: Room): void;
-  /** Add an item as an undoable local edit and select it; `save` then saves it as a new version. */
+  /** Add an item as an undoable local edit and select it; `save` saves it as a new version if nothing else is unsaved. */
   addItem(item: Item, opts?: { save?: boolean }): void;
   /** Flash these items on the plan for a moment. */
   highlight(ids: string[]): void;
@@ -178,6 +185,13 @@ function WorkspaceInner({
   const isPhone = useMediaQuery("(max-width: 767px)");
   const readOnly = Boolean(readOnlyProp) || isPhone;
   const [view, setView] = useState<"plan" | "3d">("plan");
+  // False while the 3D scene failed to show (its message replaces it); the 3D-only hint and toggle hide then too.
+  const [sceneShown, setSceneShown] = useState(true);
+  const show3dControls = view === "3d" && sceneShown && hasWebGL();
+  // Leaving 3D unmounts the scene, so the next 3D open starts fresh (its boundary reports a new failure itself).
+  useEffect(() => {
+    if (view !== "3d") setSceneShown(true);
+  }, [view]);
   const [doorsOpen, setDoorsOpen] = useDoorsOpen();
   const [tool, setTool] = useState<Tool>("items");
   const [wallId, setWallId] = useState<string | null>(null);
@@ -277,7 +291,8 @@ function WorkspaceInner({
         if (err instanceof SaveHandledError) return false;
         toast.error("Couldn't save the layout", {
           description: err instanceof Error ? err.message : "Check your connection and try again.",
-          action: { label: "Try again", onClick: () => void save() },
+          // Signed out: trying again can't work until the user signs in again (the edits are kept for that).
+          action: isSessionEnded(err) ? undefined : { label: "Try again", onClick: () => void save() },
         });
         return false;
       } finally {
@@ -306,6 +321,7 @@ function WorkspaceInner({
       room: () => latest.current.state.room,
       dirty: () => latest.current.state.dirty,
       load: (r) => dispatch({ type: "replaceRoom", room: r }),
+      edit: (r, label) => dispatch({ type: "applyRoomEdit", room: r, label }),
       // Waits for a running save first, so the revert lands on the room the server actually has.
       revert: async () => {
         if (inFlight.current) await inFlight.current;
@@ -313,8 +329,10 @@ function WorkspaceInner({
       },
       markSaved: (r, from) => dispatch({ type: "markSaved", room: r, from }),
       addItem: (it, opts) => {
+        // Saved on its own only when nothing else is unsaved; otherwise Save stores it with the rest.
+        const clean = !latest.current.state.dirty;
         dispatch({ type: "addItem", item: it });
-        if (opts?.save) setSaveSoon(true);
+        if (opts?.save && clean) setSaveSoon(true);
       },
       highlight: (ids) => setHighlightIds([...ids]),
       save: () => latest.current.save(),
@@ -325,7 +343,8 @@ function WorkspaceInner({
 
   useEffect(() => onDirtyChange?.(state.dirty), [state.dirty, onDirtyChange]);
 
-  // Accepting a "will it fit" spot saves it as a new version (through the normal save).
+  // Accepting a "will it fit" spot (or an assistant candidate) saves it as a new version through the normal save,
+  // but only when it is the sole unsaved change: other unsaved edits are never saved behind the user's back.
   const [saveSoon, setSaveSoon] = useState(false);
   useEffect(() => {
     if (!saveSoon || !state.dirty) return;
@@ -374,7 +393,7 @@ function WorkspaceInner({
       } else if (!readOnly && mod && k === "d" && state.selectedId) {
         e.preventDefault();
         dispatch({ type: "duplicateItem", id: state.selectedId });
-      } else if (e.key === "?" && !mod) {
+      } else if (!readOnly && e.key === "?" && !mod) {
         e.preventDefault();
         setShortcutsOpen(true);
       }
@@ -399,11 +418,19 @@ function WorkspaceInner({
     setView("plan");
   };
 
+  // A size from elsewhere (a product link) replaces the form; the spots shown were for the previous item.
+  const fillFit = (d: FitDraft) => {
+    setFitDraft(d);
+    fit.reset();
+    setActiveSpot(null);
+  };
+
   const placeSpot = (spot: Spot, request: FitRequest) => {
     const newItem = itemForSpot(room, request, spot);
+    const clean = !state.dirty;
     dispatch({ type: "addItem", item: newItem });
     openTool("items");
-    if (onSave && !readOnly) setSaveSoon(true);
+    if (onSave && !readOnly && clean) setSaveSoon(true);
     else toast.success(`${newItem.name} placed`, { action: { label: "Undo", onClick: () => dispatch({ type: "undo" }) } });
   };
 
@@ -428,15 +455,11 @@ function WorkspaceInner({
     setPickingWall(false);
     setSizeOpen(true);
   };
-  // Saved straight away, like accepting a "will it fit" spot, so the correction is a version (and version undo works).
+  // Ordinary unsaved, undoable edits (the correction is part of the layout): Save stores them with the rest.
   const applySize = (m: TypedMeasurement) => {
-    if (!edit(() => applyScaleCorrection(room, m), "correct the sizes")) return;
-    setSizeOpen(false);
-    if (onSave) setSaveSoon(true);
+    if (edit(() => applyScaleCorrection(room, m), "correct the sizes")) setSizeOpen(false);
   };
-  const resetSize = () => {
-    if (edit(() => resetScaleCorrection(room), "reset the size correction") && onSave) setSaveSoon(true);
-  };
+  const resetSize = () => void edit(() => resetScaleCorrection(room), "reset the size correction");
 
   const onMoveCorner = useCallback(
     (corner: CornerRef, to: Vec2, gesture?: string) => edit(() => moveCorner(room, corner, to), "move a corner", gesture),
@@ -559,7 +582,8 @@ function WorkspaceInner({
             </div>
           )}
           {headerActions}
-          {!isPhone && (
+          {/* A shared (view-only) page has no assistant: it can only change a room its owner is editing. */}
+          {!isPhone && !readOnlyProp && (
             <Hint label={chatOpen ? "Hide assistant" : "Assistant"}>
               <Toggle size="icon" pressed={chatOpen} onPressedChange={setChatOpen} aria-label="Assistant" className="size-9">
                 <MessagesSquare />
@@ -621,10 +645,10 @@ function WorkspaceInner({
               </Toggle>
             </Hint>
             <Hint label="Item sizes" side="right">
-              <Toggle size="icon" aria-label="Show item sizes" pressed={showItemSizes} onPressedChange={setShowItemSizes}>
-                <span className="text-xs font-semibold tabular" aria-hidden>
-                  W×D
-                </span>
+              {/* Named by its content, so the name contains the visible "W×D" (WCAG 2.5.3, label in name). */}
+              <Toggle size="icon" pressed={showItemSizes} onPressedChange={setShowItemSizes}>
+                <span className="sr-only">Show item sizes </span>
+                <span className="text-xs font-semibold tabular">W×D</span>
               </Toggle>
             </Hint>
             <div className="flex-1" />
@@ -690,12 +714,13 @@ function WorkspaceInner({
                 itemLevels={levels}
                 candidates={candidates}
                 doorsOpen={doorsOpen}
+                onShownChange={setSceneShown}
                 className="size-full"
               />
             </Suspense>
           )}
 
-          {view === "3d" && room.doors.length > 0 && (
+          {show3dControls && room.doors.length > 0 && (
             <div className="absolute right-3 top-3">
               <DoorsToggle open={doorsOpen} onOpenChange={setDoorsOpen} />
             </div>
@@ -738,7 +763,7 @@ function WorkspaceInner({
             </p>
           )}
 
-          {view === "3d" && (
+          {show3dControls && (
             <p className="pointer-events-none absolute bottom-3 left-3 rounded-md bg-surface/90 px-2 py-1 text-xs text-muted-foreground shadow-pop">
               Drag to orbit, scroll to zoom, click furniture to select it
             </p>
@@ -752,13 +777,13 @@ function WorkspaceInner({
                   {w.message}
                 </p>
               ))}
-              <p className="text-sm text-muted-foreground">Open this room on a tablet or laptop to edit it.</p>
+              {!readOnlyProp && <p className="text-sm text-muted-foreground">Open this room on a tablet or laptop to edit it.</p>}
             </div>
           )}
           {isPhone && opening && (
             <div className="absolute inset-x-3 bottom-14 rounded-lg border border-border bg-surface p-3 shadow-pop">
               <p className="font-semibold">{openingName(opening.opening, units)}</p>
-              <p className="text-sm text-muted-foreground">Open this room on a tablet or laptop to edit it.</p>
+              {!readOnlyProp && <p className="text-sm text-muted-foreground">Open this room on a tablet or laptop to edit it.</p>}
             </div>
           )}
         </main>
@@ -803,7 +828,7 @@ function WorkspaceInner({
                 onActiveSpotChange={setActiveSpot}
                 draft={fitDraft}
                 onDraftChange={setFitDraft}
-                sizeSource={renderFitSizeSource?.(setFitDraft)}
+                sizeSource={renderFitSizeSource?.(fillFit, () => fillFit(EMPTY_FIT_DRAFT))}
               />
             ) : (
               <Inspector
@@ -822,7 +847,7 @@ function WorkspaceInner({
           </div>
         )}
 
-        {chatOpen && !isPhone && (
+        {chatOpen && !isPhone && !readOnlyProp && (
           <div className="absolute top-14 right-0 bottom-0 z-20 w-80 shadow-pop xl:static xl:z-auto xl:shadow-none">
             {renderChat ? (
               renderChat({ onClose: () => setChatOpen(false) })

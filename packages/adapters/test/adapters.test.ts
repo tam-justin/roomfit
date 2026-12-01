@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createCloudflareTurnstile,
   createDevAuth,
@@ -14,6 +14,7 @@ import {
   identityFromClaims,
   loadConfig,
   loadConfigAsync,
+  noPageFetch,
   type AsyncConfigSource,
   parseGroups,
   redact,
@@ -62,14 +63,14 @@ describe("config", () => {
       async load() {
         loads++;
         await new Promise((r) => setTimeout(r, 5));
-        const env = envSource({ DATABASE_URL: "postgres://from-env/db", GROQ_API_KEY: "" });
-        const secret: Record<string, string> = { GROQ_API_KEY: "from-secret" };
+        const env = envSource({ DATABASE_URL: "postgres://from-env/db", MODAL_SCAN_KEY: "" });
+        const secret: Record<string, string> = { MODAL_SCAN_KEY: "from-secret" };
         return { get: (n) => secret[n] ?? env.get(n) };
       },
     };
     const c = await loadConfigAsync(secrets);
     expect(loads).toBe(1);
-    expect(c.ai.groqApiKey).toBe("from-secret");
+    expect(c.modal.key).toBe("from-secret");
     expect(c.databaseUrl).toBe("postgres://from-env/db");
     expect(await loadConfigAsync(envSource({ API_PORT: "9999" }))).toEqual(loadConfig({ API_PORT: "9999" }));
   });
@@ -116,6 +117,40 @@ describe("auth", () => {
     const local = createRuntime(loadConfig({ DEV_AUTH_SECRET: SECRET }), { storage: memoryStorage(), repo: {} as never });
     expect(local.devAuth).not.toBeNull();
     expect(() => createRuntime(loadConfig({ DEV_AUTH_SECRET: "short" }), { storage: memoryStorage(), repo: {} as never })).toThrow(/DEV_AUTH_SECRET/);
+  });
+
+  it("PRODUCT_PAGE_FETCH: unset or on → the real fetcher (IKEA only), off → the no-op one; VERTEX_PROJECT doesn't matter; other values throw", async () => {
+    const rt = (env: Record<string, string>) => createRuntime(loadConfig({ DEV_AUTH_SECRET: SECRET, ...env }), { storage: memoryStorage(), repo: {} as never });
+    const requested: string[] = [];
+    vi.stubGlobal("fetch", async (url: URL | string) => {
+      requested.push(String(url));
+      throw new TypeError("no network in tests");
+    });
+    try {
+      for (const env of [{}, { PRODUCT_PAGE_FETCH: "on" }, { VERTEX_PROJECT: "" }, { PRODUCT_PAGE_FETCH: "" }] as Record<string, string>[]) {
+        const r = rt(env);
+        expect(r.fetchPage, JSON.stringify(env)).not.toBe(noPageFetch);
+        expect(r.pageFetchConfigured).toBe(true);
+      }
+      const real = rt({ PRODUCT_HOST_ALLOWLIST: "www.ikea.com,www.amazon.com,www.wayfair.com" }).fetchPage;
+      expect(await real("https://www.amazon.com/dp/B004G7PK9O", { timeoutMs: 100 })).toBeNull();
+      expect(await real("https://www.wayfair.com/x", { timeoutMs: 100 })).toBeNull();
+      expect(requested).toEqual([]);
+      expect(await real("https://www.ikea.com/us/en/p/x-1/", { timeoutMs: 100 })).toBeNull();
+      expect(requested).toEqual(["https://www.ikea.com/us/en/p/x-1/"]);
+
+      for (const env of [{ PRODUCT_PAGE_FETCH: "off" }, { PRODUCT_PAGE_FETCH: "off", VERTEX_PROJECT: "p" }] as Record<string, string>[]) {
+        const r = rt(env);
+        expect(r.fetchPage).toBe(noPageFetch);
+        expect(r.pageFetchConfigured).toBe(false);
+      }
+      expect(rt({ VERTEX_PROJECT: "p", PRODUCT_PAGE_FETCH: "on" }).fetchPage).not.toBe(noPageFetch);
+      const stub = async () => null;
+      expect(createRuntime(loadConfig({ DEV_AUTH_SECRET: SECRET }), { storage: memoryStorage(), repo: {} as never, fetchPage: stub })).toMatchObject({ fetchPage: stub, pageFetchConfigured: false });
+      for (const bad of ["true", "yes", "OFF", "0"]) expect(() => loadConfig({ PRODUCT_PAGE_FETCH: bad }), bad).toThrow(/PRODUCT_PAGE_FETCH/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("issues and verifies Cognito-shaped dev tokens; admin group from ADMIN_EMAILS", async () => {

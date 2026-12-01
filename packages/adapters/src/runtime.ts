@@ -6,6 +6,7 @@ import { createLambdaRepository, createPgRepository, type Repository } from "./d
 import { createStorageFailureSwitches, type FailureSwitches } from "./failures.js";
 import { createLogger, type Logger } from "./log.js";
 import { createModalAwsWorker, createModalLocalWorker, type ScanWorker } from "./scanWorker/index.js";
+import { createPageFetcher, noPageFetch, PAGE_FETCH_HOSTS, type PageFetcher } from "./page.js";
 import { createS3Storage, type Storage } from "./storage.js";
 import { createCloudflareTurnstile, type TurnstileVerifier } from "./turnstile.js";
 import { createLocalTasks, createQueueTasks, type TaskHandlers, type Tasks } from "./tasks/index.js";
@@ -29,6 +30,14 @@ export interface Runtime {
   devAuth: DevAuth | null;
   turnstile: TurnstileVerifier;
   scanWorker: ScanWorker;
+  /**
+   * Plain HTTPS GET of an IKEA page (product lookups read the size from its title with code first). Only IKEA is
+   * fetchable, whatever PRODUCT_HOST_ALLOWLIST says. `PRODUCT_PAGE_FETCH=off` (tests, `offline:check`) gives a
+   * fetcher that never fetches.
+   */
+  fetchPage: PageFetcher;
+  /** True when the real page fetcher is in use (not switched off, not a test override). */
+  pageFetchConfigured: boolean;
   /** AI client whose `gemini` failure switch is scoped to this user. */
   ai(scope: { userId: string }): AiClient;
   /** True when at least one AI provider has credentials configured. */
@@ -39,7 +48,7 @@ export interface Runtime {
   close(): Promise<void>;
 }
 
-export type RuntimeOverrides = Partial<Omit<Runtime, "config" | "close" | "createWorkflow" | "createTasks" | "ai">> & {
+export type RuntimeOverrides = Partial<Omit<Runtime, "config" | "close" | "createWorkflow" | "createTasks" | "ai" | "pageFetchConfigured">> & {
   ai?: (scope: { userId: string }) => AiClient;
   /** Tests: a manual or inline task runner instead of the in-process one. */
   createTasks?: (handlers: TaskHandlers) => Tasks;
@@ -83,8 +92,10 @@ export function createRuntime(config: Config, overrides: RuntimeOverrides = {}):
       (aws
         ? createModalAwsWorker({ url: config.modal.url, key: config.modal.key, storage, failures, inVpc })
         : createModalLocalWorker({ ...config.modal, storage, failures })),
+    fetchPage: overrides.fetchPage ?? (config.productPageFetch ? createPageFetcher({ allowedHosts: [...PAGE_FETCH_HOSTS] }) : noPageFetch),
+    pageFetchConfigured: !overrides.fetchPage && config.productPageFetch,
     ai,
-    aiConfigured: Boolean(config.ai.vertexProject || config.ai.groqApiKey),
+    aiConfigured: Boolean(config.ai.vertexProject),
     createWorkflow: (steps, timing) =>
       aws ? createStepFunctionsWorkflow({ stateMachineArn: config.aws.stateMachineArn, steps, log }) : createLocalWorkflow({ steps, log, timing }),
     createTasks: overrides.createTasks ?? ((handlers) => (aws ? createQueueTasks({ queueUrl: config.aws.jobsQueueUrl }) : createLocalTasks({ handlers, log }))),

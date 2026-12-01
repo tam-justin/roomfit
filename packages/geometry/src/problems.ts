@@ -1,5 +1,6 @@
 import type { Item, Room } from "@roomfit/schema";
 import { roomContext, type RoomContext } from "./zones.js";
+import { itemRef } from "./names.js";
 import {
   add,
   convexOverlap,
@@ -109,7 +110,7 @@ export function itemProblems(room: Room | RoomContext, item: Item, items?: reado
   for (const o of list) {
     if (o === item || o.id === item.id) continue;
     if (rectsOverlap(f, footprint(o), -TOLERANCE) && !isBedHeadboardPair(item, o)) {
-      out.push({ code: "overlap", level: "bad", message: `overlaps the ${o.name.toLowerCase()}`, otherId: o.id });
+      out.push({ code: "overlap", level: "bad", message: `overlaps ${itemRef(o)}`, otherId: o.id });
     }
   }
 
@@ -147,4 +148,22 @@ export function roomProblems(room: Room | RoomContext): Record<string, Problem[]
   const out: Record<string, Problem[]> = {};
   for (const it of ctx.room.items) out[it.id] = itemProblems(ctx, it);
   return out;
+}
+
+/** How far a copy is set from its original, along both axes by default. */
+export const COPY_OFFSET = 0.3;
+
+/**
+ * Where to put a copy of `item` ("Duplicate"): 30 cm from the original, in the first direction that keeps the copy
+ * inside the room and clear of every wall. The usual offset (+x, −y) comes first, then the other diagonals, then
+ * straight along each axis. Falls back to the usual offset when none fits (or the room has no closed outline).
+ */
+export function copyCenter(room: Room | RoomContext, item: Item): [number, number] {
+  const ctx = toContext(room);
+  const d = COPY_OFFSET;
+  const offsets: [number, number][] = [[d, -d], [-d, -d], [d, d], [-d, d], [d, 0], [-d, 0], [0, d], [0, -d]];
+  const centers = offsets.map(([dx, dy]): [number, number] => [item.center[0] + dx, item.center[1] + dy]);
+  if (ctx.boundary.polygon.length < 3) return centers[0]!;
+  const inside = (c: [number, number]) => wallHit(ctx, inflate(footprint({ ...item, center: c }), -TOLERANCE), 0) === null;
+  return centers.find(inside) ?? centers[0]!;
 }

@@ -52,6 +52,8 @@ export {
   type WindowZone,
 } from "./zones.js";
 export {
+  COPY_OFFSET,
+  copyCenter,
   HEADBOARD_GAP,
   isBedHeadboardPair,
   isHeadboardOf,
@@ -139,3 +141,4 @@ export {
   type TypedMeasurement,
   type TypedUnit,
 } from "./scale.js";
+export { capFirst, copyName, itemRef, itemRefs, lowerStart, uniqueItemRefs, withArticle, type Nameable } from "./names.js";

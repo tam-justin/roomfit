@@ -35,8 +35,6 @@ export interface Config {
     vertexProject: string | undefined;
     vertexLocation: string | undefined;
     geminiModel: string | undefined;
-    groqApiKey: string | undefined;
-    groqModel: string | undefined;
     /** Vertex service-account key JSON (AWS: from the `roomfit/app` secret). Unset locally: gcloud ADC. */
     serviceAccountJson: string | undefined;
   };
@@ -51,6 +49,8 @@ export interface Config {
     jobsQueueUrl: string | undefined;
   };
   productHostAllowlist: string[];
+  /** Product lookups may fetch IKEA pages themselves to read the size from the title (PRODUCT_PAGE_FETCH, default on). */
+  productPageFetch: boolean;
   adminEmails: string[];
   limits: {
     userDailyScans: number;
@@ -138,6 +138,13 @@ const list = (v: string | undefined) =>
     .map((s) => s.trim())
     .filter(Boolean);
 
+/** Unset or "on" → true, "off" → false; anything else is a config mistake. */
+const onOff = (name: string, v: string | undefined) => {
+  if (v === undefined || v === "on") return true;
+  if (v === "off") return false;
+  throw new Error(`${name} must be "on" or "off"`);
+};
+
 const int = (v: string | undefined, d: number) => {
   const n = v === undefined ? NaN : Number(v);
   return Number.isFinite(n) ? Math.trunc(n) : d;
@@ -182,8 +189,6 @@ export function loadConfigFrom(src: ConfigSource): Config {
       vertexProject: g("VERTEX_PROJECT"),
       vertexLocation: g("VERTEX_LOCATION"),
       geminiModel: g("GEMINI_MODEL"),
-      groqApiKey: g("GROQ_API_KEY"),
-      groqModel: g("GROQ_MODEL"),
       serviceAccountJson: g("GOOGLE_SERVICE_ACCOUNT_JSON"),
     },
     aws: {
@@ -194,6 +199,7 @@ export function loadConfigFrom(src: ConfigSource): Config {
       jobsQueueUrl: g("JOBS_QUEUE_URL"),
     },
     productHostAllowlist: list(g("PRODUCT_HOST_ALLOWLIST") ?? "www.ikea.com,www.amazon.com").map((h) => h.toLowerCase()),
+    productPageFetch: onOff("PRODUCT_PAGE_FETCH", g("PRODUCT_PAGE_FETCH")),
     adminEmails: list(g("ADMIN_EMAILS")).map((e) => e.toLowerCase()),
     limits: {
       userDailyScans: 3,

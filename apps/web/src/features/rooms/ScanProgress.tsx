@@ -12,15 +12,15 @@ const STEP_TEXT: Record<ScanStep, string> = {
   done: "Saving your floor plan",
 };
 
-/** Short step names for status chips. */
+/** Short step names for status chips: the progress screen's wording (STEP_TEXT), shortened. */
 export const STEP_SHORT: Record<ScanStep, string> = {
-  frames: "frames",
-  "3d": "3D model",
-  walls: "walls",
-  furniture: "furniture",
-  review: "review",
-  cleanup: "cleanup",
-  done: "saving",
+  frames: "Picking sharp frames",
+  "3d": "Building a 3D model",
+  walls: "Finding the walls",
+  furniture: "Measuring the furniture",
+  review: "Double-checking the sizes",
+  cleanup: "Tidying up the plan",
+  done: "Saving the floor plan",
 };
 
 type RowState = "done" | "current" | "upcoming" | "failed";

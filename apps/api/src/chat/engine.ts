@@ -1,11 +1,11 @@
 import type { AiClient, AiMessage, AiReply, AiRequest } from "@roomfit/adapters/ai";
 import type { Item, Room } from "@roomfit/schema";
-import { findSpots, formatArea, formatLength, normalizeAngle, roomContext, walkway, type RoomContext, type Units } from "@roomfit/geometry";
+import { findSpots, formatArea, formatLength, lowerStart, normalizeAngle, roomContext, walkway, withArticle, type RoomContext, type Units } from "@roomfit/geometry";
 import { added, finish, issues, placeItem } from "./checks.js";
 import { parseCommand, type ChatCommand, type Relation } from "./commands.js";
-import { itemPlace, sizeText, systemPrompt, the } from "./describe.js";
+import { itemPlace, nameIds, sizeText, systemPrompt, the } from "./describe.js";
 import { relocate } from "./place.js";
-import { DEFAULT_HEIGHT, extractSize, listOptions, MAX_SIDE, MIN_SIDE, resolveRef } from "./resolve.js";
+import { DEFAULT_HEIGHT, extractSize, listOptions, MAX_SIDE, MIN_SIDE, notFoundText, resolveRef } from "./resolve.js";
 
 export interface ChatInput {
   room: Room;
@@ -26,7 +26,7 @@ export interface ChatInput {
  * (Nov 28, 2026).
  */
 export const CHAT_BUDGET_MS = 120_000;
-/** Gemini thinking level for chat turns (see CHAT_BUDGET_MS); Groq ignores it. */
+/** Gemini thinking level for chat turns (see CHAT_BUDGET_MS). */
 export const CHAT_THINKING: NonNullable<AiRequest["thinking"]> = "medium";
 /** A retry gets at least this long, or the turn says it didn't understand instead. */
 const CHAT_RETRY_MIN_MS = 3_000;
@@ -54,7 +54,8 @@ const NOT_UNDERSTOOD =
   'Sorry, I didn\'t catch that. Could you say it another way? For example "move the desk under the window" or "will a 180 x 90 x 85 cm sofa fit?"';
 
 /**
- * One chat turn. The model only picks a command and names things by ID; code resolves the references,
+ * One chat turn. The model only picks a command and names things (item IDs; walls, doors and windows by the names
+ * users see); code resolves the references,
  * computes positions with the geometry checks, and refuses only what can't physically go there or would block a door
  * (other new problems are named in the reply).
  * Throws AiUnavailableError (from the AI client) when no model is reachable.
@@ -94,11 +95,11 @@ export async function runChat(input: ChatInput): Promise<ChatOutcome> {
 export function execute(ctx: RoomContext, cmd: ChatCommand, message: string, units: Units): ChatOutcome {
   switch (cmd.command) {
     case "clarify":
-      return { kind: "clarify", reply: cmd.question };
+      return { kind: "clarify", reply: nameIds(ctx.room, cmd.question) };
     case "answer":
       // Fit questions are answered by findSpots only, never by the model's own guess.
       if (extractSize(message, units)) return findSpotTurn(ctx, { command: "find_spot", size: message, name: null }, message, units);
-      return { kind: "answer", reply: cmd.text };
+      return { kind: "answer", reply: nameIds(ctx.room, cmd.text) };
     case "find_spot":
       return findSpotTurn(ctx, cmd, message, units);
     case "suggest_layout":
@@ -135,7 +136,7 @@ function resolveItem(room: Room, text: string): { item: Item } | { clarify: stri
   if (r.reason === "ambiguous") return { clarify: `Which one do you mean: ${listOptions(r.options)}?` };
   return {
     clarify: room.items.length
-      ? `I couldn't find "${text}" in this room. The furniture here is: ${listOptions(r.options)}. Which one did you mean?`
+      ? `I couldn't find ${notFoundText(text)} in this room. The furniture here is: ${listOptions(r.options)}. Which one did you mean?`
       : "There's no furniture in this room yet.",
   };
 }
@@ -168,11 +169,12 @@ export function fitAnswer(
   const [width, depth, height] = size;
   const fit = findSpots(ctx, { width, depth, height }, { units });
   const candidates: Candidate[] = fit.spots.map((s) => ({ center: s.center, angle: s.angle, size: s.size }));
-  const what = `${opts.name ? `a ${opts.name.toLowerCase()}` : "it"} (${sizeText(size, units)})`;
+  const what = `${opts.name ? withArticle(opts.name) : "it"} (${sizeText(size, units)})`;
   const assumption = opts.assumedHeight ? ` I assumed it's ${formatLength(height, units)} tall.` : "";
   const unsure = fit.uncertain ? ` ${fit.uncertain.replace(/\.$/, "")}.` : "";
   if (!fit.spots.length) {
-    const why = fit.failed.length ? fit.failed.slice(0, 2).map((f) => f.message).join("; also, ") : "no place passed the checks";
+    // Each reason continues the sentence ("doesn't fit: other furniture is in the way; also, …").
+    const why = fit.failed.length ? fit.failed.slice(0, 2).map((f) => lowerStart(f.message)).join("; also, ") : "no place passed the checks";
     return { kind: "answer", candidates, reply: `No, ${what} doesn't fit: ${why}.${unsure}${assumption}` };
   }
   const best = fit.spots[0]!;
@@ -181,7 +183,7 @@ export function fitAnswer(
   return {
     kind: "answer",
     candidates,
-    reply: `Yes, ${what} fits in ${n} spot${n === 1 ? "" : "s"}. The best is ${where} (${best.notes[0]!.toLowerCase()}).${unsure}${assumption}`,
+    reply: `Yes, ${what} fits in ${n} spot${n === 1 ? "" : "s"}. The best is ${where} (${lowerStart(best.notes[0]!)}).${unsure}${assumption}`,
   };
 }
 

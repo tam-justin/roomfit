@@ -1,3 +1,4 @@
+import type { PageFetcher } from "@roomfit/adapters";
 import type { AiClient, AiReply } from "@roomfit/adapters/ai";
 import { parseProductSize } from "@roomfit/geometry";
 import { z } from "zod";
@@ -5,6 +6,8 @@ import { extractJson } from "../chat/commands.js";
 
 /** Where a size came from: the shop page, a web search for the product, or text the user pasted. */
 export type ProductVia = "page" | "search" | "paste";
+/** Which step answered a link lookup (logged): the title read by code, the not-one-product check, the model's page read or the search. */
+export type ProductPath = "title" | "category" | "page" | "search";
 
 export type ProductResult =
   | { ok: true; name: string; size: [number, number, number]; sourceUnits: string; variant: string | null; via: ProductVia }
@@ -13,12 +16,18 @@ export type ProductResult =
 
 export interface ProductDeps {
   ai: AiClient;
+  /** Plain page fetch (adapters), used for {@link TITLE_FIRST_HOSTS} before the model reads the page. */
+  fetchPage: PageFetcher;
   /** Exact hostnames, e.g. ["www.ikea.com", "www.amazon.com"] (env PRODUCT_HOST_ALLOWLIST). */
   allowlist: string[];
   /** Total budget across the page read and the search fallback ({@link PRODUCT_LOOKUP_BUDGET_MS} in the app). */
   timeoutMs: number;
   /** Told when the lookup moves on to a web search after the page read failed (shown as progress). */
   onStep?: (step: "search") => void;
+  /** Told which step answered (for the log line). */
+  onPath?: (path: ProductPath) => void;
+  /** Told how the title read went (for the log line). */
+  onTitleFetch?: (outcome: TitleFetch) => void;
   now?: () => number;
 }
 
@@ -42,6 +51,11 @@ export const SEARCH_FALLBACK_MIN_MS = 15_000;
  * the web for the product identifier with the whole budget.
  */
 export const SEARCH_FIRST_HOSTS = new Set(["www.amazon.com"]);
+/** Stores whose product page `<title>` carries the size (IKEA: `BILLY white bookcase, 31 1/2x11x79 1/2"  - IKEA`). */
+export const TITLE_FIRST_HOSTS = new Set(["www.ikea.com"]);
+/** The plain page fetch before the title read; counted against the lookup's budget. */
+export const TITLE_FETCH_MS = 8_000;
+export const NOT_ONE_PRODUCT_REASON = "That link opens a list of products, not one product. Open the product you want and copy its link.";
 const MAX_URL = 2000;
 
 const AMAZON_HOSTS = new Set(["www.amazon.com", "amazon.com", "smile.amazon.com"]);
@@ -218,8 +232,86 @@ async function searchSize(deps: ProductDeps, page: URL, id: { label: string; val
   }
 }
 
+const ENTITIES: Record<string, string> = { amp: "&", quot: '"', apos: "'", lt: "<", gt: ">", nbsp: " " };
+
+/** HTML entities in a title: the usual named ones and numeric (`&#34;`, `&#x22;`). Unknown ones stay as written. */
+export function decodeEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
+    const lower = e.toLowerCase();
+    if (lower.startsWith("#")) {
+      const cp = lower.startsWith("#x") ? parseInt(lower.slice(2), 16) : Number(lower.slice(1));
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m;
+    }
+    return ENTITIES[lower] ?? m;
+  });
+}
+
+/**
+ * The page's title text, decoded: `<title>`, or `og:title` only when there's no `<title>` (IKEA's og:title drops
+ * the space in fractions, "311/2x11x791/2", which would read as other numbers).
+ */
+function pageTitle(html: string): string | null {
+  const title = /<title[^>]*>([^<]{1,500})<\/title>/i.exec(html)?.[1];
+  const og =
+    /<meta[^>]+property=["']og:title["'][^>]*content=["']([^"']{1,500})["']/i.exec(html)?.[1] ??
+    /<meta[^>]+content=["']([^"']{1,500})["'][^>]*property=["']og:title["']/i.exec(html)?.[1];
+  const text = decodeEntities(title ?? og ?? "").replace(/\s+/g, " ").trim();
+  return text || null;
+}
+
+/**
+ * A size read by code from a product page title such as `BILLY white bookcase, 31 1/2x11x79 1/2"  - IKEA`: the
+ * size is the part after the last comma that's followed by a space (so a decimal comma, `39,75x28x202 cm`, stays
+ * in the number), the name what comes before it. Null when it doesn't parse or a side is outside
+ * {@link MIN_SIDE_M}..{@link MAX_SIDE_M} (the model's page read then decides).
+ */
+export function readTitleSize(html: string): { name: string; size: [number, number, number]; sourceUnits: string } | null {
+  const title = pageTitle(html)?.replace(/\s*[-–|]\s*IKEA\s*$/i, "");
+  if (!title) return null;
+  const cut = Math.max(-1, ...[...title.matchAll(/,\s/g)].map((m) => m.index));
+  const parsed = parseProductSize(cut > 0 ? title.slice(cut + 1) : title);
+  if (!parsed || parsed.size.some((v) => !(v >= MIN_SIDE_M && v <= MAX_SIDE_M))) return null;
+  return { name: (cut > 0 ? title.slice(0, cut).trim() : "") || "Product", size: parsed.size, sourceUnits: parsed.units };
+}
+
+/** A product page's path has a `/p/` part; category and series pages have `/cat/` or `/series/`. */
+const isProductPage = (u: URL) => /\/p\/[^/]+/.test(u.pathname);
+const isListPage = (u: URL) => /\/(cat|series)\//.test(u.pathname);
+
+/** How the title read went (logged): answered or fetched fine, a non-2xx status, no page, no usable size, not tried. */
+export type TitleFetch = "ok" | "status" | "failed" | "nosize" | "skipped";
+
+/**
+ * The code-only first step for {@link TITLE_FIRST_HOSTS}: fetch the page and read its title. A result when the
+ * title gives a size, or when the link lands on a list of products (a category or series page, or a product link
+ * redirected off `/p/`: IKEA does that for stale, wrong and series links); no result to go on to the model.
+ */
+async function readByTitle(deps: ProductDeps, page: URL, timeoutMs: number): Promise<{ outcome: TitleFetch; result?: ProductResult; path?: ProductPath }> {
+  const got = await deps.fetchPage(page.href, { timeoutMs }).catch(() => null);
+  if (!got) return { outcome: "failed" };
+  if (got.status < 200 || got.status >= 300) return { outcome: "status" };
+  let final: URL;
+  try {
+    final = new URL(got.finalUrl);
+  } catch {
+    return { outcome: "failed" };
+  }
+  if (TITLE_FIRST_HOSTS.has(final.hostname) && (isListPage(final) || (isProductPage(page) && !isProductPage(final)))) {
+    return { outcome: "ok", result: typed(NOT_ONE_PRODUCT_REASON, true), path: "category" };
+  }
+  const t = isProductPage(final) ? readTitleSize(got.html) : null;
+  if (!t) return { outcome: "nosize" };
+  return { outcome: "ok", result: { ok: true, via: "page", name: t.name, size: t.size, sourceUnits: t.sourceUnits, variant: null }, path: "title" };
+}
+
 /**
  * Read a product's size from an allowlisted shop page, per store:
+ * - IKEA ({@link TITLE_FIRST_HOSTS}) first fetches the page itself (at most {@link TITLE_FETCH_MS}, counted against
+ *   the budget) and reads the size from its `<title>` with code. A link that lands on a list of products (a
+ *   `/cat/` or `/series/` page, or a `/p/` link redirected off `/p/`: IKEA does that for stale, wrong and series
+ *   links) asks for the product's own link. A failed, blocked or timed-out fetch, any other page (home page,
+ *   locale chooser, bot check) or a title without a usable size goes on to the model's page read below with the
+ *   budget that's left;
  * - stores that block automated reading ({@link SEARCH_FIRST_HOSTS}, Amazon) skip the page and search the web
  *   for the product identifier taken from the URL (Gemini Google Search grounding) with the whole budget;
  * - other stores (IKEA) read the page with Gemini URL Context with the whole budget, and search only when the
@@ -236,16 +328,32 @@ export async function extractProduct(url: string, deps: ProductDeps): Promise<Pr
   const id = productIdentifier(page);
   const store = storeName(page.hostname);
   const pasteOrType = "Paste the product details or type the size.";
+  const path = (p: ProductPath) => deps.onPath?.(p);
 
   if (firstStep(page) === "search") {
+    deps.onTitleFetch?.("skipped");
+    path("search");
     if (!id) return typed(`${store} blocks automatic reading. ${pasteOrType}`, true);
     const found = await searchSize(deps, page, id, store, deps.timeoutMs);
     return found ?? typed(`${store} blocks automatic reading and a web search didn't find the size. ${pasteOrType}`, true);
   }
 
+  if (TITLE_FIRST_HOSTS.has(page.hostname)) {
+    const byTitle = await readByTitle(deps, page, Math.min(TITLE_FETCH_MS, deps.timeoutMs));
+    deps.onTitleFetch?.(byTitle.outcome);
+    if (byTitle.result && byTitle.path) {
+      path(byTitle.path);
+      return byTitle.result;
+    }
+  } else {
+    deps.onTitleFetch?.("skipped");
+  }
+
+  path("page");
   let read: AiReply | null = null;
   try {
-    read = await deps.ai.complete({ system: PAGE_SYSTEM, messages: [{ role: "user", text: `Product page: ${page.href}` }], urlContext: true, timeoutMs: deps.timeoutMs });
+    const left = deps.timeoutMs - (now() - started);
+    read = await deps.ai.complete({ system: PAGE_SYSTEM, messages: [{ role: "user", text: `Product page: ${page.href}` }], urlContext: true, timeoutMs: left });
   } catch {
     read = null;
   }
@@ -262,6 +370,7 @@ export async function extractProduct(url: string, deps: ProductDeps): Promise<Pr
   const left = deps.timeoutMs - (now() - started);
   const searched = !!id && left >= SEARCH_FALLBACK_MIN_MS;
   if (searched && id) {
+    path("search");
     deps.onStep?.("search");
     const found = await searchSize(deps, page, id, store, left);
     if (found) return found;
@@ -287,7 +396,7 @@ export function readPastedByCode(text: string): ProductResult | null {
 
 /**
  * Read a size from text the user pasted (a product title or "Product details"/"Dimensions" section). Code parses
- * the usual layouts first; only when it can't does a model read the text (no tools, so Groq may answer).
+ * the usual layouts first; only when it can't does a model read the text (no tools).
  */
 export async function extractProductText(text: string, deps: PasteDeps): Promise<ProductResult> {
   const byCode = readPastedByCode(text);

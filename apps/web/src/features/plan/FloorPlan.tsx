@@ -1202,7 +1202,7 @@ function WarningGlyph({
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <g transform={`translate(${x} ${y})`} data-testid="item-warning" className="cursor-help" tabIndex={0} aria-label={list.map((w) => w.message).join(". ")}>
+        <g transform={`translate(${x} ${y})`} data-testid="item-warning" className="cursor-help" tabIndex={0} role="img" aria-label={list.map((w) => w.message).join(". ")}>
           <circle r={10} fill={bad ? "var(--danger)" : "var(--warning)"} stroke="var(--plan-floor)" strokeWidth={2} />
           <g transform="translate(-6 -6)" color="var(--plan-floor)">
             <TriangleAlert width={12} height={12} strokeWidth={2.5} aria-hidden />

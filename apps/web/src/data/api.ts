@@ -44,6 +44,17 @@ export class ApiRequestError extends Error {
 }
 
 export const NETWORK_MESSAGE = "Can't reach Roomfit. Check your connection and try again.";
+/**
+ * A 401 on a signed-in call: the token expired or was refused, and the tab is signed out. Unsaved room edits are
+ * kept in this tab for that account (features/rooms/unsavedStash.ts) and offered back after signing in again.
+ */
+export const SESSION_ENDED_MESSAGE = "Your session ended. Sign in again; unsaved changes to a room are kept in this tab.";
+
+/** Error code of a 401 on a signed-in call (the tab was signed out); an anonymous 401 keeps the API's own code. */
+export const SESSION_ENDED_CODE = "session_ended";
+
+/** A signed-in call failed because the session ended: signing in again, not retrying, fixes it. False for anonymous 401s. */
+export const isSessionEnded = (e: unknown): boolean => e instanceof ApiRequestError && e.status === 401 && e.code === SESSION_ENDED_CODE;
 
 /** `VITE_API_URL` (e.g. the API Gateway stage URL) in a deployed build; unset locally, where Vite proxies /api. */
 export function apiBase(url: string | undefined = import.meta.env.VITE_API_URL): string {
@@ -86,7 +97,12 @@ export async function request<T>(path: string, opts: RequestOptions = {}): Promi
   if (!res.ok) {
     const obj = body && typeof body === "object" ? (body as Record<string, unknown>) : null;
     const err = obj?.error as { code?: string; message?: string; retryable?: boolean } | undefined;
-    if (res.status === 401 && session) setSession(null);
+    if (res.status === 401) {
+      // API Gateway's authorizer answers 401 without Roomfit's error shape; either way it is not a server error.
+      if (session) setSession(null, { ended: "expired" });
+      if (session) throw new ApiRequestError(SESSION_ENDED_MESSAGE, 401, SESSION_ENDED_CODE, false, obj);
+      throw new ApiRequestError(err?.message ?? "Please sign in to continue.", 401, err?.code ?? "unauthorized", false, obj);
+    }
     throw new ApiRequestError(
       err?.message ??
         (res.status >= 502 && res.status <= 504

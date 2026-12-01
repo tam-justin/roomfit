@@ -58,12 +58,18 @@ export function ProductLinkField({
   roomId,
   units,
   fill,
+  clear,
   request,
   onRequestHandled,
 }: {
   roomId: string;
   units: Units;
   fill: (draft: FitDraft) => void;
+  /**
+   * Empties the size form and its spots. Called when a new product is asked about (a lookup starts, or the assistant
+   * hands over a link), so the previous product's name, sizes and spots never look like this one's.
+   */
+  clear?: () => void;
   request?: ProductRequest | null;
   onRequestHandled?: () => void;
 }) {
@@ -75,6 +81,9 @@ export function ProductLinkField({
   const [pasteOpen, setPasteOpen] = useState(false);
   const [state, setState] = useState<State>({ kind: "idle" });
   const reading = state.kind === "reading";
+  // The request effect below must not re-run when the parent passes a new `clear` each render.
+  const clearRef = useRef(clear);
+  clearRef.current = clear;
   /** Stops the running poll; a new run, Stop and unmount call it. */
   const stopPolling = useRef<(() => void) | null>(null);
   /** Bumped by every run and by Stop, so a late reply of an older run is ignored. */
@@ -102,6 +111,7 @@ export function ProductLinkField({
 
   useEffect(() => {
     if (!request) return;
+    clearRef.current?.();
     setUrl(request.url);
     setState(request.reason ? { kind: "typed", reason: request.reason } : { kind: "idle" });
     if (request.mode === "paste") openPaste();
@@ -140,6 +150,7 @@ export function ProductLinkField({
     if (!value) return;
     stopPolling.current?.();
     const mine = ++runSeq.current;
+    clear?.();
     setState({ kind: "reading", source, step: source === "paste" ? "text" : null });
     try {
       const out = source === "link" ? await api.product(roomId, value) : await api.productText(roomId, value);

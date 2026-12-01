@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { AiUnavailableError, createAiClient, GROQ_URL } from "@roomfit/adapters";
+import { AiUnavailableError, createAiClient } from "@roomfit/adapters";
 import { createFakeAi } from "@roomfit/adapters/testing";
 import type { Room } from "@roomfit/schema";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -318,38 +318,38 @@ describe("chat with the real engine and a recorded AI reply", () => {
     }
   });
 
-  it("Gemini down → Groq answers the turn; neither reachable → the turn says the assistant is unavailable", async () => {
-    const groqCalls: string[] = [];
+  it("Gemini down → the turn says the assistant is unavailable; switched back on, Gemini answers", async () => {
+    const calls: string[] = [];
     const fetchStub = (async (url: string | URL | Request) => {
-      groqCalls.push(String(url));
-      return new Response(JSON.stringify({ choices: [{ message: { content: '{"command":"clarify","question":"Groq here: which chair?"}' } }] }), { status: 200 });
+      calls.push(String(url));
+      const text = '{"command":"clarify","question":"Gemini here: which chair?"}';
+      return new Response(JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text }] } }] }), { status: 200 });
     }) as typeof fetch;
-    const t3 = await makeTestApp({ env: { VERTEX_PROJECT: "test-project", GROQ_API_KEY: "" } });
+    const t3 = await makeTestApp({ env: { VERTEX_PROJECT: "test-project" } });
     try {
       const tok3 = await t3.login("engine@test.local");
       const me = (await t3.call("GET", "/me", { token: tok3 })).body.id;
       const id = (await importScan(t3.app.deps, { run: FIXTURE, email: "engine@test.local" })).roomId;
+      t3.app.deps.ai = () =>
+        createAiClient({ vertexProject: "test-project", getAccessToken: async () => "t", isFailing: () => t3.failures.isOn("gemini", { userId: me }), fetch: fetchStub });
+      // The gemini switch skips Vertex (no network call): no model is reachable.
       await t3.failures.set({ name: "gemini", scope: `user:${me}`, ttlSeconds: 60 });
-      // With a Groq key: the gemini switch skips Vertex (no network call) and Groq answers.
-      t3.app.deps.ai = () => createAiClient({ vertexProject: "test-project", groqApiKey: "test-key", isFailing: () => t3.failures.isOn("gemini", { userId: me }), fetch: fetchStub });
-      const viaGroq = await ask(id, "move the chair", { token: tok3, app: t3 });
-      expect(viaGroq).toMatchObject({ kind: "clarify", reply: "Groq here: which chair?" });
-      expect(groqCalls).toEqual([GROQ_URL]);
-      const row = await sql(`SELECT provider FROM chat_messages WHERE id = $1`, [viaGroq.messageId]);
-      expect(row.rows[0].provider).toBe("groq");
-      // The default adapter (Vertex configured, Groq not): no model reachable.
-      t3.app.deps.ai = () => createAiClient({ vertexProject: "test-project", isFailing: () => true, fetch: fetchStub });
       const down = await ask(id, "move the chair", { token: tok3, app: t3 });
       expect(down).toMatchObject({ kind: "error", code: "ai_unavailable" });
-      expect(groqCalls).toHaveLength(1);
+      expect(calls).toHaveLength(0);
       await t3.failures.clear("gemini", `user:${me}`);
+      const viaGemini = await ask(id, "move the chair", { token: tok3, app: t3 });
+      expect(viaGemini).toMatchObject({ kind: "clarify", reply: "Gemini here: which chair?" });
+      expect(calls).toEqual([expect.stringContaining("aiplatform")]);
+      const row = await sql(`SELECT provider FROM chat_messages WHERE id = $1`, [viaGemini.messageId]);
+      expect(row.rows[0].provider).toBe("gemini");
     } finally {
       await t3.close();
     }
   });
 
   it("the gemini switch fails a product lookup to the typed-size path", async () => {
-    const t3 = await makeTestApp({ env: { VERTEX_PROJECT: "test-project", GROQ_API_KEY: "" } });
+    const t3 = await makeTestApp({ env: { VERTEX_PROJECT: "test-project" } });
     try {
       const tok3 = await t3.login("engine@test.local");
       const me = (await t3.call("GET", "/me", { token: tok3 })).body.id;

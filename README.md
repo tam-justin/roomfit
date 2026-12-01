@@ -63,7 +63,6 @@ Run one test file with `npx vitest run --project api apps/api/test/rooms.test.ts
 
 None of these are needed for development or tests. Without them the app still runs, but uploaded videos stop at the scan step with "the scan worker isn't set up" (use `import-scan` instead), and the chat assistant and product-link reading have no model to call.
 
-- **Groq**: `GROQ_API_KEY`, the chat fallback model.
 - **Gemini on Vertex AI (local)**: `gcloud auth application-default login`, then set `VERTEX_PROJECT`.
 - **Modal scan worker**: create the Modal secrets and run `modal deploy scan/app.py` as described in [scan/README.md](scan/README.md), then set `MODAL_SCAN_URL` (the printed `api` URL) and `MODAL_SCAN_KEY` (the same value as the `roomfit-scan-key` secret). Each real scan costs about $0.20.
 

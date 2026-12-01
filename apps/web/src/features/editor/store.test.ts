@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { sizeProblem, type Room } from "@roomfit/schema";
-import { applyScaleCorrection, moveCorner, resetScaleCorrection, setWallLength } from "@roomfit/geometry";
+import { applyScaleCorrection, moveCorner, resetScaleCorrection, roomProblems, setWallLength } from "@roomfit/geometry";
 import { SAMPLE_ROOMS } from "../../dev/sampleRooms";
 import { ITEM_ICONS } from "../plan/itemIcons";
 import { ITEM_TYPE_OPTIONS, makeItem, nextId } from "./catalog";
@@ -102,6 +102,27 @@ describe("editorReducer", () => {
     expect(copy.center).toEqual([0.82 + 0.3, 2.98 - 0.3]);
     expect(copy.origin).toBe("user");
     expect(s.selectedId).toBe("nightstand-3");
+  });
+
+  it("duplicateItem keeps a copy of furniture against a wall inside the room", () => {
+    // The desk backs onto w2 (x = 3.6): the usual +x offset would push the copy through it.
+    const s = run(createEditorState(room), { type: "duplicateItem", id: "desk-1" });
+    const copy = s.room.items.find((it) => it.id === s.selectedId)!;
+    expect(copy.center[0]).toBeCloseTo(3.3 - 0.3, 9);
+    expect(roomProblems(s.room)[copy.id]!.filter((p) => p.code === "outside_room")).toEqual([]);
+  });
+
+  it("duplicateItem names the copy with the next free number", () => {
+    const named = (names: string[]): Room => ({ ...room, items: names.map((name, i) => ({ ...room.items[0]!, id: `chair-${i + 1}`, type: "chair", name })) });
+    const copyOf = (r: Room, id: string) => {
+      const s = run(createEditorState(r), { type: "duplicateItem", id });
+      return s.room.items.find((it) => it.id === s.selectedId)!.name;
+    };
+    expect(copyOf(named(["Tall wardrobe"]), "chair-1")).toBe("Tall wardrobe 2");
+    expect(copyOf(named(["Chair 2", "Chair 3"]), "chair-1")).toBe("Chair 4");
+    // Undo removes the copy and its name with it.
+    const s = run(createEditorState(named(["Desk"])), { type: "duplicateItem", id: "chair-1" }, { type: "undo" });
+    expect(s.room.items.map((it) => it.name)).toEqual(["Desk"]);
   });
 
   it("removeItem deletes and clears the selection if it was selected", () => {

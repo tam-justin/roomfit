@@ -1,7 +1,7 @@
-import { vi } from "vitest";
+import { onTestFinished, vi } from "vitest";
 import { render } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import type { ReactNode } from "react";
 import { PreferencesProvider } from "../lib/preferences";
 import { setSession } from "../lib/session";
@@ -74,18 +74,17 @@ export function signIn(opts: { isAdmin?: boolean; email?: string } = {}) {
 /** Renders `ui` at `path` with the app's providers; `routes` adds sibling routes to land on after navigation. */
 export function renderApp(ui: ReactNode, { path = "/", route = "/", routes = {} as Record<string, ReactNode> } = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } });
+  // A data router, like the app's, so pages can use data-router hooks (useBlocker). Disposed after the test
+  // (its history listener and any pending navigation), after testing-library's cleanup has unmounted the tree.
+  const router = createMemoryRouter([{ path: route, element: ui }, ...Object.entries(routes).map(([p, el]) => ({ path: p, element: el }))], {
+    initialEntries: [path],
+  });
+  onTestFinished(() => router.dispose());
   return render(
     <PreferencesProvider>
       <QueryClientProvider client={qc}>
         <TooltipProvider>
-          <MemoryRouter initialEntries={[path]}>
-            <Routes>
-              <Route path={route} element={ui} />
-              {Object.entries(routes).map(([p, el]) => (
-                <Route key={p} path={p} element={el} />
-              ))}
-            </Routes>
-          </MemoryRouter>
+          <RouterProvider router={router} />
           <Toaster />
         </TooltipProvider>
       </QueryClientProvider>

@@ -1,10 +1,11 @@
 import { AiUnavailableError, createAiClient, createFakeAi, type FakeStep } from "@roomfit/adapters/ai";
-import { findSpots, footprint, isHeadboardOf, normalizeAngle, roomProblems, walkway, withDismissals, type Units } from "@roomfit/geometry";
+import { findSpots, footprint, isHeadboardOf, normalizeAngle, roomProblems, splitWall, walkway, withDismissals, type Units } from "@roomfit/geometry";
 import { convertScanResult, Room, type Item } from "@roomfit/schema";
 import { loadFixture, type FixtureName } from "@roomfit/schema/fixtures";
 import { describe, expect, it } from "vitest";
 import { parseCommand } from "../../src/chat/commands.js";
-import { describeRoom } from "../../src/chat/describe.js";
+import { describeRoom, itemLabel, nameIds, systemPrompt } from "../../src/chat/describe.js";
+import { wallName } from "../../src/chat/names.js";
 import { CHAT_BUDGET_MS, CHAT_THINKING, runChat, type ChatOutcome } from "../../src/chat/engine.js";
 import { extractSize, resolveRef } from "../../src/chat/resolve.js";
 import { finish, placeItem } from "../../src/chat/checks.js";
@@ -58,14 +59,24 @@ function changed(out: ChatOutcome): Room {
 }
 
 describe("room description and prompt", () => {
-  it("lists stable IDs, sizes in the user's units and places relative to walls", () => {
+  it("names walls, doors and windows as the app does, items with their IDs, sizes in the user's units", () => {
     const text = describeRoom(roomContext(bedroom()), "cm");
-    expect(text).toContain("- w1: 320 cm long, meets w0 and w2");
-    expect(text).toContain("- d0: door, 80 cm wide, on wall w3, centred 60 cm from the w0 corner");
-    expect(text).toContain("- win0: window, 100 cm wide, bottom edge 80 cm above the floor, on wall w1, centred 140 cm from the w2 corner");
-    expect(text).toMatch(/- i3: "Desk" \(desk\), 120 × 60 × 75 cm, back against wall w0, 80 cm from the w1 corner; front faces wall w2/);
-    expect(text).toMatch(/- i4: "Desk chair" \(chair\), 50 × 50 × 90 cm, free-standing/);
-    expect(describeRoom(roomContext(bedroom()), "ft")).toContain("- w0: 11′ 10″ long");
+    // Walls by the number Fix walls shows, doors and windows numbered per kind; no wall/door/window IDs at all.
+    expect(text).toContain("- wall 2: 320 cm long, meets wall 1 and wall 3");
+    expect(text).toContain("- door 1: door, 80 cm wide, on wall 4, centred 60 cm from the wall 1 corner");
+    expect(text).toContain("- window 1: 100 cm wide, bottom edge 80 cm above the floor, on wall 2, centred 140 cm from the wall 3 corner");
+    expect(text).not.toMatch(/\b(w\d+|d\d+|win\d+)\b/);
+    // Furniture: name first, its ID (for commands) in brackets.
+    expect(text).toContain('- "Desk" (ID i3; desk), 120 × 60 × 75 cm, back against wall 1, 80 cm from the wall 2 corner; front faces wall 3');
+    expect(text).toMatch(/- "Desk chair" \(ID i4; chair\), 50 × 50 × 90 cm, free-standing, 63 cm from wall 1 and 115 cm from wall 2/);
+    expect(describeRoom(roomContext(bedroom()), "ft")).toContain("- wall 1: 11′ 10″ long");
+  });
+
+  it("tells the model to reference walls, doors and windows by their listed names, never IDs", () => {
+    const prompt = systemPrompt(roomContext(bedroom()), "cm");
+    expect(prompt).toContain('refer to them exactly by their listed names ("wall 2", "door 1", "window 1", "mirror 1")');
+    expect(prompt).toContain('("wall 6" → "wall 6")');
+    expect(prompt).toContain("Never show an ID to the user.");
   });
 
   it("sends the room, history and the message to the model as JSON", async () => {
@@ -74,7 +85,7 @@ describe("room description and prompt", () => {
     const out = await runChat({ room, message: "what room is this?", history: [{ role: "user", text: "hi" }, { role: "assistant", text: "hello" }], ai, units: "cm" });
     expect(out).toEqual({ kind: "answer", reply: "It's a bedroom." });
     expect(ai.calls[0]!.json).toBe(true);
-    expect(ai.calls[0]!.system).toContain("i3: \"Desk\"");
+    expect(ai.calls[0]!.system).toContain('"Desk" (ID i3; desk)');
     expect(ai.calls[0]!.messages.map((m) => m.text)).toEqual(["hi", "hello", "what room is this?"]);
     expect(ai.calls[0]).toMatchObject({ thinking: CHAT_THINKING, timeoutMs: CHAT_BUDGET_MS });
   });
@@ -111,7 +122,7 @@ describe("commands are applied only when the checks pass", () => {
     expectNoNewBad(room, after);
     // Everything else is untouched.
     expect(after.items.filter((i) => i.id !== "i3")).toEqual(room.items.filter((i) => i.id !== "i3"));
-    expect(out.reply).toMatch(/^Moved the desk under the window: it's now back against wall w1/);
+    expect(out.reply).toMatch(/^Moved the desk under the window: it's now back against wall 2, 80 cm from the wall 3 corner; front faces wall 4\. /);
     expect(out.reply).toContain("nothing new is in the way");
     expect(out).toMatchObject({ command: { command: "move", item: "i3", to: { target: "win0", relation: "under" } } });
   });
@@ -148,7 +159,7 @@ describe("commands are applied only when the checks pass", () => {
     expect(-(rel[0]! * front[0] + rel[1]! * front[1])).toBeGreaterThan(bed.size[1] / 2 - ns.size[1] / 2 - 0.1);
     expect(Math.abs(rel[0]! * front[1] - rel[1]! * front[0])).toBeGreaterThan(bed.size[0] / 2);
     expect(Math.cos(ns.angle - bed.angle)).toBeGreaterThan(0.999);
-    expect(out.reply).toMatch(/^Moved the nightstand 1 next to the bed, by its head: /);
+    expect(out.reply).toMatch(/^Moved Nightstand 1 next to the bed, by its head: /);
     expectNoNewBad(room, after);
   });
 
@@ -201,7 +212,7 @@ describe("commands are applied only when the checks pass", () => {
     const { out } = await chat(bedroom(), "rotate the bed 90 degrees", [say({ command: "rotate", item: "i0", degrees: 90 })]);
     expect(out.kind).toBe("refused");
     if (out.kind !== "refused") return;
-    expect(out.reasons).toEqual(["The bed overlaps the nightstand 1", "The bed overlaps the nightstand 2"]);
+    expect(out.reasons).toEqual(["The bed overlaps Nightstand 1", "The bed overlaps Nightstand 2"]);
     expect(out.reply).toMatch(/^I didn't turn the bed: /);
   });
 
@@ -315,6 +326,221 @@ describe("references", () => {
   });
 });
 
+describe("walls, doors, windows and items are named as the app shows them", () => {
+  const noIds = /\b(w\d+(-\d+)?|w-gap-\d+|d\d+|win\d+|i\d+)\b/;
+  const bedOnly = () => {
+    const room = bedroom();
+    room.items = room.items.filter((i) => i.id === "i0");
+    return room;
+  };
+  /** Walls w0, w1, w1-2 (a split), w2 and w-gap-2 (a bridged gap): "wall 4" is w2, not w3. */
+  const splitIds = () => {
+    const room = splitWall(bedOnly(), "w1", 1);
+    const rename = (id: string | null) => (id === "w3" ? "w-gap-2" : id);
+    room.walls = room.walls.map((w) => ({ ...w, id: rename(w.id)! }));
+    room.doors = room.doors.map((d) => ({ ...d, wall_id: rename(d.wall_id) }));
+    room.windows = room.windows.map((w) => ({ ...w, wall_id: rename(w.wall_id) }));
+    room.items = room.items.map((i) => ({ ...i, back_wall_id: rename(i.back_wall_id) }));
+    expect(room.walls.map((w) => w.id)).toEqual(["w0", "w1", "w1-2", "w2", "w-gap-2"]);
+    return room;
+  };
+  /** The bedroom with a second door (on wall 2) and a mirror (on wall 3). */
+  const moreOpenings = () => {
+    const room = bedroom();
+    room.doors.push({ ...room.doors[0]!, id: "d1", wall_id: "w1", center: [3.6, 0.6] });
+    room.windows.push({ ...room.windows[0]!, id: "win1", kind: "mirror", wall_id: "w2", center: [2.8, 3.2] });
+    return room;
+  };
+
+  it("'put the bed against wall 2': the recorded reply says \"wall 2\", code finds the wall, the reply says wall 2", async () => {
+    const { out, ai } = await chat(bedOnly(), "put the bed against wall 2", [say({ command: "move", item: "i0", to: { target: "wall 2", relation: "against" } })]);
+    expect(ai.calls[0]!.system).toContain("- wall 2: 320 cm long");
+    expect(changed(out).items.find((i) => i.id === "i0")!.back_wall_id).toBe("w1");
+    expect(out.reply).toMatch(/^Moved the bed against wall 2: it's now back against wall 2, \d+ cm from the wall [13] corner/);
+    expect(out.reply).not.toMatch(noIds);
+  });
+
+  it("an internal ID from the model still works (kept for safety)", async () => {
+    const { out } = await chat(bedOnly(), "put the bed against Wall 2", [say({ command: "move", item: "bed", to: { target: "w1", relation: "against" } })]);
+    expect(changed(out).items.find((i) => i.id === "i0")!.back_wall_id).toBe("w1");
+    expect(out.reply).not.toMatch(noIds);
+  });
+
+  it("'wall N' is the Nth wall in room order, with split and gap IDs (w0, w1, w1-2, w2, w-gap-2)", async () => {
+    const room = splitIds();
+    const { out, ai } = await chat(room, "put the bed against wall 4", [say({ command: "move", item: "i0", to: { target: "wall 4", relation: "against" } })]);
+    expect(ai.calls[0]!.system).toContain("- wall 5: 320 cm long, meets wall 4 and wall 1 (approximate)");
+    expect(changed(out).items.find((i) => i.id === "i0")!.back_wall_id).toBe("w2");
+    expect(out.reply).toMatch(/^Moved the bed against wall 4: /);
+    expect(out.reply).not.toMatch(noIds);
+    expect(["w0", "w1", "w1-2", "w2", "w-gap-2"].map((id) => wallName(room, id))).toEqual(["wall 1", "wall 2", "wall 3", "wall 4", "wall 5"]);
+    expect(["wall 3", "wall 5", "w-gap-2", "wall w1-2"].map((t) => resolveRef(room, t, ["wall"]))).toEqual([
+      { ok: true, kind: "wall", id: "w1-2" },
+      { ok: true, kind: "wall", id: "w-gap-2" },
+      { ok: true, kind: "wall", id: "w-gap-2" },
+      { ok: true, kind: "wall", id: "w1-2" },
+    ]);
+    expect(nameIds(room, "w1-2 meets w1; Wall w-gap-2 has the door; the w2 corner")).toBe("wall 3 meets wall 2; Wall 5 has the door; the wall 4 corner");
+  });
+
+  it("refusals name walls the same way", async () => {
+    const { out } = await chat(bedroom(), "move the bed against wall 1", [say({ command: "move", item: "i0", to: { target: "wall 1", relation: "against" } })]);
+    expect(out.kind).toBe("refused");
+    expect(out.reply).toMatch(/^I can't move the bed against wall 1: /);
+    expect(out.reply).not.toMatch(noIds);
+  });
+
+  it("fit answers name walls the same way", async () => {
+    const { out } = await chat(fixtureRoom("l-shape-office"), "will a 180 x 90 x 85 cm sofa fit?", [say({ command: "find_spot", size: "180 x 90 x 85 cm", name: "sofa" })]);
+    expect(out.reply).toMatch(/The best is .*wall \d/);
+    expect(out.reply).not.toMatch(noIds);
+  });
+
+  it("IDs in the model's own answer or question are rewritten to the names users see", async () => {
+    const room = bedroom();
+    expect(nameIds(room, "The i3 is against w0, 80 cm from the w1 corner. Wall w3 has d0; win0 is on wall w1.")).toBe(
+      "The Desk is against wall 1, 80 cm from the wall 2 corner. Wall 4 has the door; the window is on wall 2.",
+    );
+    expect(nameIds(room, "the door d0 and the d0")).toBe("the door and the door");
+    // With two doors and a mirror, they are numbered per kind.
+    expect(nameIds(moreOpenings(), "d1, door d0, win0 and mirror win1")).toBe("door 2, door 1, the window and the mirror");
+    // Words that aren't IDs here are left alone.
+    expect(nameIds(room, "w10 and i99 are not in this room")).toBe("w10 and i99 are not in this room");
+    const a = await chat(room, "where is the desk?", [say({ command: "answer", text: "i3 is against wall w0." })]);
+    expect(a.out).toEqual({ kind: "answer", reply: "Desk is against wall 1." });
+    const c = await chat(room, "move the chair to the wall", [say({ command: "clarify", question: "Which wall: w0 or w2?" })]);
+    expect(c.out).toEqual({ kind: "clarify", reply: "Which wall: wall 1 or wall 3?" });
+  });
+
+  it("resolveRef: 'wall N' by room order, IDs too; 'wall 1' is not also 'wall 10'", () => {
+    const room = bedroom();
+    const kinds = ["item", "door", "window", "wall"] as const;
+    for (const text of ["wall 2", "Wall 2", "the wall 2", "w1", "wall w1"]) expect(resolveRef(room, text, kinds)).toEqual({ ok: true, kind: "wall", id: "w1" });
+    expect(resolveRef(room, "wall", ["wall"])).toEqual({ ok: false, reason: "ambiguous", options: ["wall 1", "wall 2", "wall 3", "wall 4"] });
+    expect(resolveRef(room, "wall 9", ["wall"])).toMatchObject({ ok: false });
+    const many = { ...room, walls: Array.from({ length: 11 }, (_, i) => ({ ...room.walls[0]!, id: `w${i}` })) };
+    expect(resolveRef(many, "wall 1", ["wall"])).toEqual({ ok: true, kind: "wall", id: "w0" });
+    expect(resolveRef(many, "wall 10", ["wall"])).toEqual({ ok: true, kind: "wall", id: "w9" });
+  });
+
+  it("resolveRef: doors and windows/mirrors by number per kind; 'door 2' is not ambiguous; an item named 'Door 1' wins", async () => {
+    const room = moreOpenings();
+    const kinds = ["item", "door", "window", "wall"] as const;
+    expect(resolveRef(room, "door 2", kinds)).toEqual({ ok: true, kind: "door", id: "d1" });
+    expect(resolveRef(room, "Door 1", kinds)).toEqual({ ok: true, kind: "door", id: "d0" });
+    expect(resolveRef(room, "window 1", kinds)).toEqual({ ok: true, kind: "window", id: "win0" });
+    expect(resolveRef(room, "mirror 1", kinds)).toEqual({ ok: true, kind: "window", id: "win1" });
+    expect(resolveRef(room, "mirror", kinds)).toEqual({ ok: true, kind: "window", id: "win1" });
+    expect(resolveRef(room, "window 2", kinds)).toMatchObject({ ok: false }); // the second opening is a mirror
+    expect(resolveRef(room, "door", kinds)).toEqual({ ok: false, reason: "ambiguous", options: ["door 1 (on wall 4)", "door 2 (on wall 2)"] });
+    const { out } = await chat(room, "put the desk by the door", [say({ command: "place_near", item: "i3", target: "door", side: null })]);
+    expect(out).toEqual({ kind: "clarify", reply: "Where exactly: door 1 (on wall 4) or door 2 (on wall 2)?" });
+
+    room.items.push(extra("i9", "Door 1", "other", [1, 1.5], [0.4, 0.4, 0.4]));
+    expect(resolveRef(room, "door 1", kinds)).toEqual({ ok: true, kind: "item", id: "i9" });
+    expect(resolveRef(room, "d0", kinds)).toEqual({ ok: true, kind: "door", id: "d0" });
+  });
+
+  it("items sharing a name are told apart by where they are, then by their place in the furniture list", async () => {
+    const room = bedroom();
+    room.items.push(extra("i9", "Desk chair", "chair", [2.2, 2.5], [0.5, 0.5, 0.9]));
+    const { out } = await chat(room, "move the desk chair", [say({ command: "move", item: "desk chair", to: { target: "wall 2", relation: "against" } })]);
+    expect(out).toEqual({ kind: "clarify", reply: "Which one do you mean: Desk chair (by wall 1) or Desk chair (by wall 3)?" });
+    // Both by the same wall: their order in the Furniture list.
+    room.items.find((i) => i.id === "i9")!.center = [1.0, 0.9];
+    const again = await chat(room, "move the desk chair", [say({ command: "move", item: "desk chair", to: { target: "wall 2", relation: "against" } })]);
+    expect(again.out).toEqual({ kind: "clarify", reply: "Which one do you mean: Desk chair (5th in the furniture list) or Desk chair (6th in the furniture list)?" });
+  });
+
+  it("every option label from a 'which one?' question resolves back to its own ID", () => {
+    const room = moreOpenings();
+    room.items.push(extra("i9", "Desk chair", "chair", [2.2, 2.5], [0.5, 0.5, 0.9]));
+    const kinds = ["item", "door", "window", "wall"] as const;
+    const cases: [string, string][] = [
+      ["Desk chair (by wall 1)", "i4"],
+      ["desk chair by wall 3", "i9"],
+      ["the Desk chair (by wall 3)", "i9"],
+      ["door 1 (on wall 4)", "d0"],
+      ["door 2 (on wall 2)", "d1"],
+      ["window 1 (on wall 2)", "win0"],
+      ["mirror 1 (on wall 3)", "win1"],
+      ["wall 2", "w1"],
+    ];
+    for (const [text, id] of cases) expect(resolveRef(room, text, kinds), text).toMatchObject({ ok: true, id });
+    // The furniture-list fallback labels too.
+    room.items.find((i) => i.id === "i9")!.center = [1.0, 0.9];
+    expect(itemLabel(room, room.items[4]!)).toBe("Desk chair (5th in the furniture list)");
+    expect(resolveRef(room, "Desk chair (6th in the furniture list)", kinds)).toEqual({ ok: true, kind: "item", id: "i9" });
+    // A plain name is still not a label: "chair" stays ambiguous.
+    expect(resolveRef(room, "desk chair", kinds)).toMatchObject({ ok: false, reason: "ambiguous" });
+  });
+
+  it("two turns: ambiguous, the user picks an offered option, that item moves", async () => {
+    const room = bedroom();
+    room.items.push(extra("i9", "Desk chair", "chair", [2.2, 2.5], [0.5, 0.5, 0.9]));
+    const first = await chat(room, "put the desk chair against wall 2", [say({ command: "move", item: "desk chair", to: { target: "wall 2", relation: "against" } })]);
+    expect(first.out).toEqual({ kind: "clarify", reply: "Which one do you mean: Desk chair (by wall 1) or Desk chair (by wall 3)?" });
+    // Turn 2: the model copies the option the user picked, as the prompt asks.
+    const ai = createFakeAi([say({ command: "move", item: "Desk chair (by wall 3)", to: { target: "wall 2", relation: "against" } })]);
+    const history = [
+      { role: "user" as const, text: "put the desk chair against wall 2" },
+      { role: "assistant" as const, text: first.out.reply },
+    ];
+    const out = await runChat({ room, message: "the one by wall 3", history, ai, units: "cm" });
+    const after = changed(out);
+    expect(after.items.find((i) => i.id === "i9")!.back_wall_id).toBe("w1");
+    expect(after.items.find((i) => i.id === "i4")).toEqual(room.items.find((i) => i.id === "i4"));
+    expect(ai.calls[0]!.system).toContain('copy that option\'s text exactly into "item" or "target"');
+    expect(ai.calls[0]!.system).toContain("These numbers refer to the list below only.");
+  });
+
+  it("an item's label names the same wall as its description, also in a corner", () => {
+    const room = bedroom();
+    // Back against wall 1 (4 cm off), but nearer wall 4 (0.5 cm): the description starts from wall 1.
+    const corner = extra("i9", "Stool", "chair", [0.255, 0.29], [0.5, 0.5, 0.9]);
+    room.items.push(corner, extra("i10", "Stool", "chair", [2.2, 2.5], [0.5, 0.5, 0.9]));
+    expect(describeRoom(roomContext(room), "cm")).toMatch(/- "Stool" \(ID i9; chair\), 50 × 50 × 90 cm, back against wall 1, .*in the corner with wall 4/);
+    expect(itemLabel(room, corner)).toBe("Stool (by wall 1)");
+  });
+
+  it("windows and mirrors are numbered per kind even when interleaved; no doors means 'door 1' is unknown", () => {
+    const room = bedroom();
+    const w = room.windows[0]!;
+    room.windows = [w, { ...w, id: "win1", kind: "mirror" }, { ...w, id: "win2", center: [3.6, 0.6] }];
+    const kinds = ["item", "door", "window", "wall"] as const;
+    expect(resolveRef(room, "window 2", kinds)).toEqual({ ok: true, kind: "window", id: "win2" });
+    expect(resolveRef(room, "window 1", kinds)).toEqual({ ok: true, kind: "window", id: "win0" });
+    expect(resolveRef(room, "mirror 1", kinds)).toEqual({ ok: true, kind: "window", id: "win1" });
+    expect(resolveRef(room, "mirror 2", kinds)).toMatchObject({ ok: false });
+    const text = describeRoom(roomContext(room), "cm");
+    expect(text).toContain("- window 1: ");
+    expect(text).toContain("- mirror 1: ");
+    expect(text).toContain("- window 2: ");
+    expect(nameIds(room, "win2 and win1")).toBe("window 2 and the mirror");
+
+    room.doors = [];
+    expect(resolveRef(room, "door 1", kinds)).toMatchObject({ ok: false, reason: "unknown" });
+    expect(resolveRef(room, "the door", kinds)).toMatchObject({ ok: false, reason: "unknown" });
+  });
+
+  it("nameIds leaves URLs and file names alone, handles punctuation, and keeps a kind word that doesn't fit", () => {
+    const room = bedroom();
+    expect(nameIds(room, "See https://example.com/w0/i3.html, w0. (d0) i3!")).toBe("See https://example.com/w0/i3.html, wall 1. (the door) Desk!");
+    expect(nameIds(room, "the photo w0.png and rooms/i3")).toBe("the photo w0.png and rooms/i3");
+    expect(nameIds(room, "w0, w1; w2: w3?")).toBe("wall 1, wall 2; wall 3: wall 4?");
+    expect(nameIds(room, "the window i3 and the window win0")).toBe("the window Desk and the window");
+  });
+
+  it("an unknown target is not echoed as an ID; the reply says what can be named", async () => {
+    const { out } = await chat(bedroom(), "put the desk against the far wall", [say({ command: "move", item: "i3", to: { target: "w9", relation: "against" } })]);
+    expect(out).toEqual({ kind: "clarify", reply: "I couldn't find that in this room. You can name a piece of furniture, the door, the window or a wall (wall 1 to wall 4)." });
+    const typed = await chat(moreOpenings(), "put the desk by the piano", [say({ command: "place_near", item: "i3", target: "piano", side: null })]);
+    expect(typed.out.reply).toBe('I couldn\'t find "piano" in this room. You can name a piece of furniture, door 1 or door 2, the window, the mirror or a wall (wall 1 to wall 4).');
+    const item = await chat(bedroom(), "move it", [say({ command: "move", item: "i42", to: { target: "wall 1", relation: "against" } })]);
+    expect(item.out.reply).toMatch(/^I couldn't find that in this room\. The furniture here is: /);
+  });
+});
+
 describe("find_spot answers come from findSpots", () => {
   it("'will a 180 x 90 x 85 cm sofa fit?' returns exactly findSpots' candidates", async () => {
     const room = fixtureRoom("l-shape-office");
@@ -342,7 +568,8 @@ describe("find_spot answers come from findSpots", () => {
     expect(fit.spots).toEqual([]);
     expect(out).toMatchObject({ kind: "answer", candidates: [] });
     expect(out.reply).toMatch(/^No, a platform \(390 × 350 × 100 cm\) doesn't fit: /);
-    expect(out.reply).toContain(fit.failed[0]!.message);
+    // The reason continues the sentence, lower case: "…doesn't fit: no spot inside the walls is big enough…".
+    expect(out.reply).toContain(`doesn't fit: ${fit.failed[0]!.message.charAt(0).toLowerCase()}${fit.failed[0]!.message.slice(1)}`);
     expect(fit.failed[0]!.check).toBe("room");
   });
 
@@ -406,19 +633,9 @@ describe("model output handling", () => {
 });
 
 describe("providers", () => {
-  const base = { vertexProject: "p", groqApiKey: "k", getAccessToken: async () => "t" };
+  const base = { vertexProject: "p", getAccessToken: async () => "t" };
 
-  it("Gemini throws → the Groq reply drives the command", async () => {
-    const room = bedroom();
-    const fetch = (async (input: string | URL | Request) => {
-      if (String(input).includes("aiplatform")) throw new TypeError("fetch failed");
-      return new Response(JSON.stringify({ choices: [{ message: { content: say({ command: "remove", item: "i3" }) } }] }), { status: 200 });
-    }) as typeof globalThis.fetch;
-    const out = await runChat({ room, message: "remove the desk", history: [], ai: createAiClient({ ...base, fetch }), units: "cm" });
-    expect(out.kind).toBe("preview");
-  });
-
-  it("both providers down → AiUnavailableError", async () => {
+  it("Gemini down → AiUnavailableError", async () => {
     const fetch = (async () => new Response("down", { status: 503 })) as typeof globalThis.fetch;
     await expect(runChat({ room: bedroom(), message: "remove the desk", history: [], ai: createAiClient({ ...base, fetch }), units: "cm" })).rejects.toBeInstanceOf(
       AiUnavailableError,
@@ -435,7 +652,7 @@ describe("l-shaped office", () => {
   it("descriptions carry footprints for every item", () => {
     const room = fixtureRoom("l-shape-office");
     const text = describeRoom(roomContext(room), "cm");
-    for (const it of room.items) expect(text).toContain(`- ${it.id}: "${it.name}"`);
+    for (const it of room.items) expect(text).toContain(`- "${it.name}" (ID ${it.id}; ${it.type})`);
     expect(footprint(room.items[0]!).width).toBe(room.items[0]!.size[0]);
   });
 });

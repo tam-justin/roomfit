@@ -18,6 +18,7 @@ import { useSession } from "../lib/session";
 import { authMode, browser, cognitoLogoutUrl } from "../lib/auth";
 import { usePreferences } from "../lib/preferences";
 import type { Units } from "../lib/units";
+import { clearAllStashes } from "../features/rooms/unsavedStash";
 
 export function Logo({ className }: { className?: string }) {
   return (
@@ -81,6 +82,8 @@ export function AccountMenu() {
         <DropdownMenuSeparator />
         <DropdownMenuItem
           onSelect={() => {
+            // Signing out on purpose drops any edits kept through an expired session, too.
+            clearAllStashes();
             signOut();
             qc.clear();
             // Cognito keeps its own login cookie; end that too, or "Sign in" would skip straight back in.

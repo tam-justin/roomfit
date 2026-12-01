@@ -1,5 +1,6 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useBlocker } from "react-router-dom";
 import type { Room } from "@roomfit/schema";
 import { LoaderCircle } from "lucide-react";
 import { Button } from "../../components/ui/button";
@@ -8,6 +9,8 @@ import { toast } from "../../components/ui/sonner";
 import { api, staleCurrent, toApiUnits } from "../../data/api";
 import type { RoomDetail } from "../../data/types";
 import { useUnits } from "../../lib/preferences";
+import { getSession, onSessionChange } from "../../lib/session";
+import { readStash, removeStash, writeStash } from "./unsavedStash";
 import type { Candidate } from "../plan/FloorPlan";
 import { ProductLinkField, type ProductRequest } from "../fit/ProductLinkField";
 import { ChatPanel } from "../workspace/ChatPanel";
@@ -97,6 +100,66 @@ export function ConnectedWorkspace({ detail }: { detail: RoomDetail & { layout: 
       setResolving(null);
     }
   };
+
+  // Leaving the room inside the app (back arrow, links, the browser's Back) with unsaved edits asks first. Reads the
+  // editor's live state, so a finished save, "Load the latest" or an applied chat change never triggers it.
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => Boolean(handle.current?.dirty()) && currentLocation.pathname !== nextLocation.pathname);
+  const blockerRef = useRef(blocker);
+  blockerRef.current = blocker;
+  const [leaving, setLeaving] = useState(false);
+  const saveAndLeave = async () => {
+    setLeaving(true);
+    const ok = (await handle.current?.save()) ?? false;
+    setLeaving(false);
+    // Read after the save: the blocker of the render that started it may be out of date.
+    const b = blockerRef.current;
+    if (b.state !== "blocked") return;
+    if (ok) b.proceed();
+    else b.reset();
+  };
+
+  // A session that expires mid-edit (a 401 signs the tab out) unmounts this page before anything can ask, so the
+  // unsaved edits are kept for this account and room (unsavedStash.ts) and offered back after signing in again.
+  useEffect(() => {
+    const off = onSessionChange(({ previous, ended }) => {
+      const h = handle.current;
+      if (ended !== "expired" || !previous || !h?.dirty()) return;
+      writeStash(previous.email, roomId, versionRef.current, h.room());
+    });
+    return () => void off();
+  }, [roomId]);
+  useEffect(() => {
+    const email = getSession()?.email;
+    const kept = email ? readStash(email, roomId) : null;
+    if (!email || !kept) return;
+    let cancelled = false;
+    void (async () => {
+      // The version this page was opened with may come from the cache: ask the server what it holds now.
+      let fresh: RoomDetail;
+      try {
+        fresh = await qc.fetchQuery({ queryKey: ["room", roomId], queryFn: () => api.getRoom(roomId), staleTime: 0 });
+      } catch {
+        return; // kept for the next visit
+      }
+      const h = handle.current;
+      if (cancelled || !h) return;
+      removeStash(email, roomId);
+      if (fresh.version !== kept.version || versionRef.current !== kept.version) {
+        toast("Your unsaved changes couldn't be brought back", {
+          description: "This room was saved again while you were signed out, so they were dropped.",
+        });
+        return;
+      }
+      h.edit(kept.layout, "restore unsaved changes");
+      toast.success("Your unsaved changes are back", {
+        description: "They were kept while you signed in again. Save to keep them.",
+        action: { label: "Discard all", onClick: () => void handle.current?.revert() },
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [roomId, qc]);
 
   const onStale = useCallback((current: { version: number; layout: Room }) => {
     setConflict((c) => c ?? { mine: handle.current?.room() ?? current.layout, current });
@@ -192,8 +255,8 @@ export function ConnectedWorkspace({ detail }: { detail: RoomDetail & { layout: 
             />
           </>
         }
-        renderFitSizeSource={(fill) => (
-          <ProductLinkField roomId={roomId} units={units} fill={fill} request={productRequest} onRequestHandled={clearProductRequest} />
+        renderFitSizeSource={(fill, clear) => (
+          <ProductLinkField roomId={roomId} units={units} fill={fill} clear={clear} request={productRequest} onRequestHandled={clearProductRequest} />
         )}
         renderChat={({ onClose }) => <ChatPanel onClose={onClose} onSend={chat.send} messages={chat.bubbles} busy={chat.busy} notice={chat.notice} />}
       />
@@ -214,6 +277,27 @@ export function ConnectedWorkspace({ detail }: { detail: RoomDetail & { layout: 
             <Button variant="primary" onClick={() => void resolve("keep")} disabled={resolving !== null}>
               {resolving === "keep" && <LoaderCircle className="animate-spin" />}
               Keep mine
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={blocker.state === "blocked"} onOpenChange={(o) => !o && !leaving && blocker.reset?.()}>
+        <DialogContent hideClose role="alertdialog">
+          <DialogHeader>
+            <DialogTitle>Leave without saving?</DialogTitle>
+            <DialogDescription>Your changes to this room aren't saved yet. If you leave now, they're lost.</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button onClick={() => blocker.reset?.()} disabled={leaving}>
+              Stay
+            </Button>
+            <Button variant="danger-ghost" onClick={() => blocker.proceed?.()} disabled={leaving}>
+              Leave without saving
+            </Button>
+            <Button variant="primary" onClick={() => void saveAndLeave()} disabled={leaving}>
+              {leaving && <LoaderCircle className="animate-spin" />}
+              Save and leave
             </Button>
           </DialogFooter>
         </DialogContent>

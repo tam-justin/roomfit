@@ -274,6 +274,33 @@ describe("will it fit", () => {
     expect(planItems()).toHaveLength(room.items.length);
   });
 
+  it("Place here saves at once only when nothing else is unsaved; otherwise it stays an unsaved edit", async () => {
+    const user = userEvent.setup();
+    const room: Room = { ...bedroom, items: bedroom.items.filter((i) => i.id !== "bed-1") };
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const { unmount } = renderWorkspace({ room, onSave });
+    await askToFit(user, "200 cm", "90 cm", "75 cm");
+    await user.click(within((await within(fitPanel()).findAllByTestId("fit-spot"))[0]!).getByRole("button", { name: /^Place here/ }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    unmount();
+
+    // With another unsaved edit (a nudged desk), placing doesn't save it behind the user's back.
+    onSave.mockClear();
+    renderWorkspace({ room, onSave });
+    selectItem("desk-1");
+    fireEvent.keyDown(screen.getByRole("application"), { key: "ArrowLeft" });
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    await askToFit(user, "200 cm", "90 cm", "75 cm");
+    await user.click(within((await within(fitPanel()).findAllByTestId("fit-spot"))[0]!).getByRole("button", { name: /^Place here/ }));
+    expect(planItems()).toHaveLength(room.items.length + 1);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(onSave).not.toHaveBeenCalled();
+    expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
+    const saved = await savedRoom(user, onSave);
+    expect(saved.items).toHaveLength(room.items.length + 1);
+    expect(saved.items.find((i) => i.id === "desk-1")!.center[0]).toBeLessThan(room.items.find((i) => i.id === "desk-1")!.center[0]);
+  });
+
   it("explains why an oversized item doesn't fit", async () => {
     const user = userEvent.setup();
     renderWorkspace();

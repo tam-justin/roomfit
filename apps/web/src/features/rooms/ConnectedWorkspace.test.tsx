@@ -6,6 +6,7 @@ import { SAMPLE_ROOMS } from "../../dev/sampleRooms";
 import type { RoomDetail } from "../../data/types";
 import { apiError, mockApi, renderApp, signIn } from "../../test/api";
 import { lookupPolling } from "../fit/productLookup";
+import { toast as sonner } from "../../components/ui/sonner";
 import { RoomPage } from "./RoomPage";
 
 const ID = "66666666-6666-4666-8666-666666666666";
@@ -75,6 +76,19 @@ describe("room workspace wired to the API", () => {
     fireEvent.keyDown(window, { key: "s", ctrlKey: true });
     await waitFor(() => expect(api.called(`PUT /rooms/${ID}/layout`)).toHaveLength(2));
     expect(api.called(`PUT /rooms/${ID}/layout`)[1]!.body.baseVersion).toBe(4);
+  });
+
+  it("a save refused with 401 says the session ended, with no Try again", async () => {
+    const { user } = open({ [`PUT /rooms/${ID}/layout`]: { status: 401, body: { message: "Unauthorized" } } });
+    await editBed();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    const toast = (await screen.findByText("Couldn't save the layout")).closest("[data-sonner-toast]")!;
+    expect(toast).toHaveTextContent("Your session ended. Sign in again; unsaved changes to a room are kept in this tab.");
+    expect(toast.textContent).not.toMatch(/server/i);
+    expect(within(toast as HTMLElement).queryByRole("button", { name: "Try again" })).toBeNull();
+    // Toasts outlive the render: clear this one so later tests don't see it.
+    sonner.dismiss();
+    await waitFor(() => expect(screen.queryByText("Couldn't save the layout")).toBeNull());
   });
 
   it("on a stale save shows the changed-elsewhere dialog; Keep mine re-saves on top", async () => {
@@ -226,6 +240,29 @@ describe("room workspace wired to the API", () => {
       const saved = api.called(`PUT /rooms/${ID}/layout`)[0]!.body.layout as Room;
       expect(saved.items).toHaveLength(bedroom.items.length + 1);
       expect(saved.items.at(-1)).toMatchObject({ type: "sofa", size: [1.8, 0.9, 0.85] });
+    });
+
+    it("Place here on an assistant spot with other unsaved edits adds it unsaved instead of saving everything", async () => {
+      const { api, user } = open({
+        [`POST /rooms/${ID}/chat`]: {
+          kind: "answer",
+          reply: "Yes, it fits in 1 spot.",
+          candidates: [{ center: [1.0, 2.6], angle: 0, size: [1.8, 0.9, 0.85] }],
+          messageId: 5,
+          version: 3,
+        },
+        [`PUT /rooms/${ID}/layout`]: { version: 4, warnings: [] },
+      });
+      await screen.findByRole("application");
+      await ask(user, "will a 180 x 90 x 85 cm sofa fit?");
+      expect(await screen.findByText("Yes, it fits in 1 spot.")).toBeInTheDocument();
+      // An edit made after the answer, still unsaved when the spot is placed.
+      await editBed();
+      await user.click(screen.getByRole("button", { name: "Place here" }));
+      await waitFor(() => expect(document.querySelectorAll('[data-testid="item"]')).toHaveLength(bedroom.items.length + 1));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(api.called(`PUT /rooms/${ID}/layout`)).toHaveLength(0);
+      expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
     });
 
     it("AI unavailable shows a plain retryable message", async () => {
@@ -601,6 +638,30 @@ describe("room workspace wired to the API", () => {
       await user.click(within(panel).getByRole("button", { name: "Use these sizes" }));
       expect(within(panel).getByLabelText("Width")).toHaveValue("4′ 7″");
       expect(within(panel).getByLabelText("Name")).toHaveValue("MALM Desk");
+    });
+
+    it("a new lookup clears the previous product's sizes and spots, and a lookup without a size leaves them clear", async () => {
+      const { user } = open({
+        [`POST /rooms/${ID}/product`]: ({ body }) =>
+          body.url.includes("malm")
+            ? { state: "done", result: MALM }
+            : { state: "failed", result: { ok: false, code: "needs_typed_size", reason: "This store isn't supported yet — type the size instead." } },
+      });
+      const panel = await openFit(user);
+      const link = within(panel).getByLabelText("Paste a product link");
+      await user.type(link, "https://www.ikea.com/us/en/p/malm-desk");
+      await user.click(within(panel).getByRole("button", { name: "Read size" }));
+      await user.click(await within(panel).findByRole("button", { name: "Use these sizes" }));
+      await user.click(within(panel).getByRole("button", { name: "Find spots" }));
+      // "Fit results" is a region with spots, a status when nothing fits.
+      expect(await within(panel).findByLabelText("Fit results")).toBeInTheDocument();
+
+      await user.clear(link);
+      await user.type(link, "https://example.com/sofa");
+      await user.click(within(panel).getByRole("button", { name: "Read size" }));
+      expect(await within(panel).findByText("This store isn't supported yet — type the size instead.")).toBeInTheDocument();
+      expect(within(panel).queryByLabelText("Fit results")).toBeNull();
+      for (const field of ["Name", "Width", "Depth", "Height"]) expect(within(panel).getByLabelText(field)).toHaveValue("");
     });
 
     it("needs_typed_size explains and focuses the typed fields", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { SAMPLE_ROOMS } from "../../dev/sampleRooms";
 import { apiError, mockApi, renderApp } from "../../test/api";
 import { roomProblems, withDismissals } from "@roomfit/geometry";
@@ -17,6 +17,17 @@ describe("shared view", () => {
     expect(screen.queryByRole("navigation", { name: "Tools" })).toBeNull();
     expect(screen.getByRole("radio", { name: "Centimetres" })).toBeInTheDocument();
     expect(api.calls[0]!.headers.Authorization).toBeUndefined();
+    // No editing affordances: no assistant, no undo/save, a view-only hint, no Correct sizes.
+    expect(screen.queryByRole("button", { name: "Assistant" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Correct/ })).toBeNull();
+    expect(screen.getByText("Select an item to see its details.")).toBeInTheDocument();
+    expect(screen.queryByText(/to edit it/)).toBeNull();
+    // "?" lists the editing shortcuts in the editor; a view-only page has none to show.
+    fireEvent.keyDown(screen.getByRole("application"), { key: "?" });
+    fireEvent.keyDown(window, { key: "?" });
+    expect(screen.queryByRole("dialog", { name: "Keyboard shortcuts" })).toBeNull();
   });
 
   it("honours the owner's dismissed warnings, with no Dismiss or Restore buttons", async () => {

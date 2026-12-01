@@ -1,5 +1,4 @@
-import { expect, test } from "@playwright/test";
-import { apiGet, fakeTurnstile, signIn, tokenOf, uniqueEmail, uploadRoom } from "./helpers";
+import { apiGet, expect, fakeTurnstile, signIn, test, tokenOf, uniqueEmail, uploadRoom } from "./helpers";
 
 interface Detail {
   version: number;
@@ -8,7 +7,7 @@ interface Detail {
 
 test.use({ permissions: ["clipboard-read", "clipboard-write"] });
 
-test("upload, scan, move an item, save, reload, share signed out, then turn sharing off", async ({ page, context, browser, request }) => {
+test("upload, scan, move an item, save, reload, share signed out, then turn sharing off", async ({ page, context, browser, request, consoleErrors }) => {
   await fakeTurnstile(context);
   // A fresh account each run: the 3-scans-a-day limit never carries over.
   await signIn(page, uniqueEmail("flow"));
@@ -34,7 +33,7 @@ test("upload, scan, move an item, save, reload, share signed out, then turn shar
   const movedTransform = await shape.getAttribute("transform");
 
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(page.getByText("Layout saved")).toBeVisible();
+  await expect(page.getByText("Layout saved").last()).toBeVisible();
 
   await page.reload();
   await expect(plan).toBeVisible();
@@ -60,6 +59,7 @@ test("upload, scan, move an item, save, reload, share signed out, then turn shar
   // Someone signed out opens the link and sees the plan, view only.
   const guest = await browser.newContext();
   const guestPage = await guest.newPage();
+  consoleErrors.watch(guestPage);
   await guestPage.goto(link);
   await expect(guestPage.getByRole("heading", { name: "E2E bedroom" })).toBeVisible();
   await expect(guestPage.getByText("Shared, view only")).toBeVisible();
@@ -67,6 +67,7 @@ test("upload, scan, move an item, save, reload, share signed out, then turn shar
   await expect(guestPage.getByTestId("item")).toHaveCount(before.layout.items.length);
 
   // Owner turns sharing off: the same link now says so.
+  consoleErrors.expect(/status of 404.*\/api\/shared\//, "the turned-off share link answers 404, which Chrome logs");
   await toggle.click();
   await expect(toggle).not.toBeChecked();
   await guestPage.reload();
