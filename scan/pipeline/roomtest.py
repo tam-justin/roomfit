@@ -10,8 +10,6 @@ What happens, in order:
      goes to Hugging Face or any public demo).
   2. Frame picking (no graphics card): about 40 sharp frames, spread evenly.
   3. MapAnything builds a real-size 3D model from the frames.
-     (Add --backup to also run Video Depth Anything as a cross-check; it is
-     only reported, never used.)
   4. MapAnything's size is always used. SpatialLM then finds walls, doors and
      windows in the 3D points, and zigzag walls are straightened.
   Furniture (--furniture, default "outlines"): Grounding DINO finds the app's
@@ -42,14 +40,10 @@ CACHE = "/cache"
 # Exact versions of each model's code (latest on November 22, 2026), so a
 # change upstream can't break the test halfway through the week.
 MAPANYTHING_COMMIT = "3d10cf7a3016fc0f9bb13a071ee66c47b10be0d9"
-VDA_COMMIT = "4f5ae23172ba60fd7bc11ef671cca678842c7072"
 SPATIALLM_COMMIT = "8913c44d84a450c53e9340b13317f8cf7144a738"
-CUBIFY_COMMIT = "00e9cb1f9c1b478bf49e08fea4d88e486794cfc1"
 
 # Model weights on Hugging Face (all free for non-commercial / research use).
 MAPANYTHING_MODEL = "facebook/map-anything"  # CC-BY-NC 4.0
-VDA_REPO = "depth-anything/Metric-Video-Depth-Anything-Large"  # CC-BY-NC 4.0
-VDA_FILE = "metric_video_depth_anything_vitl.pth"
 DEFAULT_SPATIALLM = "manycore-research/SpatialLM1.1-Qwen-0.5B"
 
 ENV = {
@@ -69,9 +63,7 @@ if not _hf_token:  # also accept the token saved by `hf auth login` (or pasted i
         _hf_token = _tok_file.read_text().strip() or None
 SECRETS = [modal.Secret.from_dict({"HF_TOKEN": _hf_token})] if _hf_token else []
 
-# Graphics cards: L40S (48 GB) is a good price for the two big 3D models.
-# If none is free, Modal tries the next one in the list.
-BIG_GPU = ["L40S", "A100-40GB"]
+# Graphics cards for the outline finder: if none is free, Modal tries the next one in the list.
 SMALL_GPU = ["L4", "A10G", "L40S"]
 # (Nov 30) one card type only: on A100 vs L40S the same video gives a different
 # point cloud (floor tilt 1.8 vs 1.6 deg on IMG_3401, 6.0 vs 5.8 on IMG_1476) and
@@ -102,21 +94,6 @@ mapanything_image = (
         f"cd /opt/map-anything && git checkout {MAPANYTHING_COMMIT} && pip install -e .",
     )
     .pip_install("scipy")
-    .env(ENV)
-    .add_local_python_source("roomtools")
-)
-
-vda_image = (
-    modal.Image.debian_slim(python_version="3.11")
-    .apt_install(*SYSTEM_LIBS)
-    .pip_install(
-        "torch==2.1.1", "torchvision==0.16.1", "numpy<2", "opencv-python-headless==4.10.0.84",
-        "matplotlib", "pillow", "imageio", "einops==0.4.1", "easydict", "tqdm", "huggingface_hub", "scipy",
-    )
-    .run_commands(
-        "git clone https://github.com/DepthAnything/Video-Depth-Anything.git /opt/vda",
-        f"cd /opt/vda && git checkout {VDA_COMMIT}",
-    )
     .env(ENV)
     .add_local_python_source("roomtools")
 )
@@ -158,42 +135,6 @@ furniture_image = (
     )
     .env(ENV)
     .add_local_python_source("roomtools", "furniture")
-)
-
-
-cubify_image = (
-    modal.Image.debian_slim(python_version="3.11")
-    .apt_install(*SYSTEM_LIBS)
-    .pip_install(
-        "torch==2.5.1", "torchvision==0.20.1", "timm==1.0.31", "pillow", "numpy<2", "scipy",
-        "opencv-python-headless==4.10.0.84",
-    )
-    .run_commands(
-        "git clone https://github.com/apple/ml-cubifyanything.git /opt/cubify",
-        f"cd /opt/cubify && git checkout {CUBIFY_COMMIT}",
-    )
-    .env({**ENV, "PYTHONPATH": "/opt/cubify"})  # used straight from the folder (its setup.py needs an old setuptools)
-    .add_local_python_source("roomtools", "cubify_boxes")
-)
-
-
-# Meta's Boxer: lifts 2D boxes to whole 3D boxes. Needs only torch, numpy and OpenCV.
-BOXER_COMMIT = "3fd6a70594a923dbf72d6b7585a0c05ac34b7019"
-boxer_image = (
-    modal.Image.debian_slim(python_version="3.12")
-    .apt_install("git", "libgl1", "libglib2.0-0")
-    .pip_install("torch==2.5.1", "torchvision==0.20.1", index_url="https://download.pytorch.org/whl/cu121")
-    .pip_install("numpy<2", "opencv-python-headless==4.10.0.84", "tqdm", "dill", "scipy")
-    .run_commands(
-        "git clone https://github.com/facebookresearch/boxer.git /opt/boxer",
-        f"cd /opt/boxer && git checkout {BOXER_COMMIT}",
-        "mkdir -p /opt/boxer/ckpts && cd /opt/boxer/ckpts && python -c \""
-        "import urllib.request as u; "
-        "[u.urlretrieve('https://huggingface.co/facebook/boxer/resolve/main/' + f, f) for f in "
-        "['boxernet_hw960in2x6d768-c88128f8.ckpt', 'dinov3_vits16plus_pretrain_lvd1689m-4057cbaa.pth']]\"",
-    )
-    .env({**ENV, "PYTHONPATH": "/opt/boxer"})
-    .add_local_python_source("roomtools", "boxer_boxes")
 )
 
 
@@ -316,40 +257,6 @@ def run_mapanything(run_id: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Step 3b (only with --backup): Video Depth Anything, real-size version
-# ---------------------------------------------------------------------------
-
-
-@app.function(image=vda_image, gpu=BIG_GPU, volumes={CACHE: storage}, secrets=SECRETS, timeout=1800)
-def run_vda(run_id: str) -> dict:
-    import sys
-
-    import cv2
-    import numpy as np
-    import torch
-    from huggingface_hub import hf_hub_download
-
-    sys.path.insert(0, "/opt/vda")
-    from video_depth_anything.video_depth import VideoDepthAnything
-
-    t0 = time.time()
-    storage.reload()
-    rd = run_dir(run_id)
-    meta = json.loads((rd / "frames_meta.json").read_text())
-    weights = hf_hub_download(VDA_REPO, VDA_FILE)
-    model = VideoDepthAnything(encoder="vitl", features=256, out_channels=[256, 512, 1024, 1024], metric=True)
-    model.load_state_dict(torch.load(weights, map_location="cpu"), strict=True)
-    model = model.to("cuda").eval()
-    t_load = time.time()
-    cands = sorted((rd / "candidates").glob("c_*.jpg"))
-    frames = np.stack([cv2.cvtColor(cv2.imread(str(p)), cv2.COLOR_BGR2RGB) for p in cands])
-    depths, _ = model.infer_video_depth(frames, meta["candidates_per_second"], input_size=392, device="cuda")
-    np.savez(rd / "vda.npz", depth=depths[meta["picked"]].astype(np.float32))
-    storage.commit()
-    return {"seconds": time.time() - t0, "load_seconds": t_load - t0, "gpu": torch.cuda.get_device_name(0)}
-
-
-# ---------------------------------------------------------------------------
 # Step 3d: furniture outlines (Grounding DINO + SAM 2), runs alongside step 3
 # ---------------------------------------------------------------------------
 
@@ -373,113 +280,6 @@ def find_furniture(run_id: str) -> dict:
     storage.commit()
     return {"seconds": time.time() - t0, "load_seconds": t_load - t0,
             "gpu": torch.cuda.get_device_name(0), "detections": int(len(dets["frame"]))}
-
-
-# ---------------------------------------------------------------------------
-# Step 3e: follow each item through the whole video (SAM 2 video tracking)
-# ---------------------------------------------------------------------------
-
-
-@app.function(image=furniture_image, gpu=SMALL_GPU, volumes={CACHE: storage}, secrets=SECRETS, timeout=1800)
-def track_furniture(run_id: str) -> dict:
-    """Uses MapAnything's 3D points to tell which per-frame outlines are the
-    same item, then follows each item through every video frame (4 per
-    second) so it gets an outline in frames where the finder missed it or only
-    saw part of it. Saves the extra outlines to furniture_tracked.npz."""
-    import cv2
-    import numpy as np
-    import torch
-
-    import furniture
-    import roomtools as rt
-
-    t0 = time.time()
-    storage.reload()
-    rd = run_dir(run_id)
-    meta = json.loads((rd / "frames_meta.json").read_text())
-    ma = np.load(rd / "mapanything.npz")
-    dets = dict(np.load(rd / "furniture.npz"))
-    T = rt.room_alignment(ma)[0]
-    groups = rt.group_detections(dets, ma["pts3d"], ma["mask"], T, [], poses=ma["poses"].astype(np.float64))
-    seeds = rt.tracking_seeds(groups, dets)
-    cands = sorted((rd / "candidates").glob("c_*.jpg"))
-    video = [cv2.cvtColor(cv2.imread(str(c)), cv2.COLOR_BGR2RGB) for c in cands]
-    model, proc, dtype = furniture.load_tracker("cuda")
-    t_load = time.time()
-    tracked = furniture.track_items(video, seeds, meta["picked"], model, proc, device="cuda", dtype=dtype)
-    types = [str(t) for t in dets["types"]]
-    extra = rt.tracked_to_detections(seeds, tracked, ma["pts3d"], ma["mask"], T, types,
-                                     tuple(int(v) for v in dets["shape"]))
-    used, dropped = extra.pop("used"), extra.pop("dropped")
-    np.savez(rd / "furniture_tracked.npz", **extra)
-    storage.commit()
-    return {"seconds": time.time() - t0, "load_seconds": t_load - t0, "gpu": torch.cuda.get_device_name(0),
-            "items": len(seeds), "video_frames": len(video), "outlines_added": used, "outlines_rejected": dropped}
-
-
-# ---------------------------------------------------------------------------
-# Step 3f: Apple's Cubify Anything (one 3D box per object, straight from a photo)
-# ---------------------------------------------------------------------------
-
-
-@app.function(image=cubify_image, gpu=SMALL_GPU, volumes={CACHE: storage}, secrets=SECRETS, timeout=1800)
-def run_cubify(run_id: str) -> dict:
-    import urllib.request
-
-    import cv2
-    import numpy as np
-    import torch
-
-    import cubify_boxes as cb
-    import roomtools as rt
-
-    t0 = time.time()
-    storage.reload()
-    rd = run_dir(run_id)
-    models_dir = Path(CACHE) / "models" / "cutr"
-    models_dir.mkdir(parents=True, exist_ok=True)
-    for name, url in cb.CUTR_URLS.items():
-        dest = models_dir / f"cutr_{name}.pth"
-        if not dest.exists():
-            urllib.request.urlretrieve(url, str(dest) + ".part")
-            Path(str(dest) + ".part").rename(dest)
-            storage.commit()
-    ma = np.load(rd / "mapanything.npz")
-    T = rt.room_alignment(ma)[0]
-    K_small = rt.camera_intrinsics(ma["pts3d"], ma["poses"], ma["mask"])
-    big_paths = sorted((rd / "frames_big").glob("f_*.jpg"))
-    images = [cv2.cvtColor(cv2.imread(str(p)), cv2.COLOR_BGR2RGB) for p in big_paths]
-    H, W = images[0].shape[:2]
-    h, w = ma["depth"].shape[1:3]
-    dw, dh = W // 4, H // 4
-    t_load = time.time()
-    out = {"big_size": np.array([W, H])}
-    for name in ("rgb", "rgbd"):
-        model, is_depth = cb.load_cutr(str(models_dir / f"cutr_{name}.pth"), "cuda")
-        rows = {"frame": [], "corners": [], "scores": [], "box2d": []}
-        for f, img in enumerate(images):
-            fx, fy, cx, cy = K_small[f]
-            K = np.array([[fx * W / w, 0, cx * W / w], [0, fy * H / h, cy * H / h], [0, 0, 1]], dtype=np.float32)
-            Tg = cb.gravity_rotation(T[:3, :3] @ ma["poses"][f][:3, :3])
-            depth = None
-            if is_depth:
-                depth = cv2.resize((ma["depth"][f] * ma["mask"][f]).astype(np.float32), (dw, dh),
-                                   interpolation=cv2.INTER_NEAREST)
-            r = cb.run_frame(model, is_depth, img, K, Tg, depth, device="cuda")
-            rows["frame"] += [f] * len(r["scores"])
-            rows["corners"].append(r["corners"])
-            rows["scores"].append(r["scores"])
-            rows["box2d"].append(r["box2d"])
-        out[f"{name}_frame"] = np.array(rows["frame"], dtype=np.int32)
-        out[f"{name}_corners"] = np.concatenate(rows["corners"]) if rows["corners"] else np.zeros((0, 8, 3))
-        out[f"{name}_scores"] = np.concatenate(rows["scores"]) if rows["scores"] else np.zeros(0)
-        out[f"{name}_box2d"] = np.concatenate(rows["box2d"]) if rows["box2d"] else np.zeros((0, 4))
-        del model
-        torch.cuda.empty_cache()
-    np.savez(rd / "cubify.npz", **out)
-    storage.commit()
-    return {"seconds": time.time() - t0, "load_seconds": t_load - t0, "gpu": torch.cuda.get_device_name(0),
-            "boxes_rgb": int(len(out["rgb_frame"])), "boxes_rgbd": int(len(out["rgbd_frame"]))}
 
 
 # ---------------------------------------------------------------------------
@@ -778,86 +578,13 @@ def estimate_cost(timings: dict, gpus: dict) -> tuple[float, list]:
     return total, rows
 
 
-@app.function(image=boxer_image, gpu=SMALL_GPU, volumes={CACHE: storage}, timeout=1800)
-def run_boxer(run_id: str) -> dict:
-    import os
-
-    import cv2
-    import numpy as np
-    import torch
-
-    import boxer_boxes as bx
-    import roomtools as rt
-
-    t0 = time.time()
-    storage.reload()
-    rd = run_dir(run_id)
-    os.chdir("/opt/boxer")
-    from boxernet.boxernet import BoxerNet
-    from utils.fuse_3d_boxes import BoundingBox3DFuser
-
-    model = BoxerNet.load_from_checkpoint("/opt/boxer/ckpts/" + bx.BOXER_CKPTS[0], device="cuda")
-    t_load = time.time()
-
-    ma = np.load(rd / "mapanything.npz")
-    dets = dict(np.load(rd / "furniture.npz"))
-    T = rt.room_alignment(ma)[0]
-    types = [str(t) for t in dets["types"]]
-    h, w = (int(v) for v in dets["shape"])
-    K = rt.camera_intrinsics(ma["pts3d"], ma["poses"], ma["mask"])
-    big = {int(p.stem.split("_")[1]): p for p in (rd / "frames_big").glob("f_*.jpg")}
-    small = {int(p.stem.split("_")[1]): p for p in (rd / "frames").glob("f_*.jpg")}
-    all_obbs, per_frame, raw = [], [], []
-    for f in range(len(ma["poses"])):
-        sel = np.flatnonzero(dets["frame"] == f)
-        if len(sel) == 0:
-            continue
-        path = big.get(f, small.get(f))
-        img = cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB)
-        pose_room = T @ ma["poses"][f].astype(np.float64)
-        pts = rt.apply_transform(T, ma["pts3d"][f][ma["mask"][f]].astype(np.float64))
-        datum = bx.frame_datum(img, K[f], (h, w), pose_room, pts, dets["box"][sel], model.hw)
-        labels = [types[int(dets["type"][i])] for i in sel]
-        obbs, kept, s3 = bx.run_frame(model, datum, labels, dets["score"][sel].astype(np.float32))
-        per_frame.append(len(kept))
-        if len(kept):
-            all_obbs.append(obbs)
-            raw.append({"frame": f, "labels": kept, "obb": obbs._data.tolist()})
-    t_net = time.time()
-    boxes = []
-    if all_obbs:
-        allc = torch.cat(all_obbs, dim=0)
-        fuser = BoundingBox3DFuser(iou_threshold=0.3, min_detections=3, conf_threshold=0.5)
-        fused = fuser.fuse(allc)
-        for inst in fused:
-            corners = inst.obb.bb3corners_world.reshape(-1, 3).detach().float().numpy()
-            b = bx.obb_to_box(corners)
-            b.update({"label": inst.obb.text_string(), "frames": int(inst.support_count),
-                      "confidence": round(float(inst.obb.prob.reshape(-1)[0]), 2)})
-            boxes.append(b)
-    boxes.sort(key=lambda b: (b["label"], -b["frames"]))
-    for k, b in enumerate(boxes):
-        b["id"] = k
-    (rd / "boxer.json").write_text(json.dumps({"boxes": boxes, "per_frame": per_frame}))
-    # every photo's own 3D boxes, so the merging step can be tuned later without the graphics card
-    (rd / "boxer_raw.json").write_text(json.dumps({"frames": raw}))
-    storage.commit()
-    return {"seconds": time.time() - t0, "load_seconds": t_load - t0, "net_seconds": t_net - t_load,
-            "gpu": torch.cuda.get_device_name(0), "items": len(boxes),
-            "detections_3d": int(sum(per_frame))}
-
-
 @app.local_entrypoint()
 def main(
     video: str,
     frames: int = 40,
-    backup: bool = False,
     keep_files: bool = False,
     spatiallm: str = DEFAULT_SPATIALLM,
     furniture: str = "outlines",
-    track: bool = False,
-    cubify: bool = False,
-    boxer: bool = False,
     out: str = "results",
 ):
     src = Path(video).expanduser()
@@ -886,13 +613,10 @@ def main(
         print(f"     Video is about {meta['video_seconds']} s; picked {len(meta['picked'])} frames "
               f"at {meta['frame_size'][0]}x{meta['frame_size'][1]}.")
 
-        print("3/4  Building the 3D model (MapAnything"
-              + (", plus Video Depth Anything" if backup else "") + ").")
+        print("3/4  Building the 3D model (MapAnything).")
         print("     The first run also builds the software and downloads about 10 GB of model files,")
         print("     so it can take 20 to 30 minutes. Later runs take about 5 to 10 minutes.")
         calls = {"MapAnything": run_mapanything.spawn(run_id)}
-        if backup:
-            calls["Video Depth Anything (backup)"] = run_vda.spawn(run_id)
         if furniture in ("outlines", "both"):
             calls["Furniture outlines (Grounding DINO + SAM 2)"] = find_furniture.spawn(run_id)
         timings = {"Frame picking": meta["seconds"]}
@@ -907,39 +631,6 @@ def main(
                 if name == "MapAnything":
                     raise
                 print(f"     {name} FAILED ({type(e).__name__}: {e}). Continuing without it.")
-
-        if cubify and furniture in ("outlines", "both"):
-            print("     Running Apple's Cubify Anything on each frame (photo only, and photo + depth)...")
-            try:
-                res = run_cubify.remote(run_id)
-                timings["Cubify Anything"] = res["seconds"]
-                gpus["Cubify Anything"] = res["gpu"]
-                print(f"     Cubify Anything finished in {res['seconds']:.0f} s on {res['gpu']} "
-                      f"({res['boxes_rgb']} photo-only boxes, {res['boxes_rgbd']} photo + depth boxes "
-                      f"over all frames; the first run also downloads its two model files).")
-            except Exception as e:
-                print(f"     Cubify Anything FAILED ({type(e).__name__}: {e}). Continuing without it.")
-        if boxer and "Furniture outlines (Grounding DINO + SAM 2)" in timings:
-            print("     Running Meta's Boxer on the outline finder's boxes...")
-            try:
-                res = run_boxer.remote(run_id)
-                timings["Boxer"] = res["seconds"]
-                gpus["Boxer"] = res["gpu"]
-                print(f"     Boxer finished in {res['seconds']:.0f} s on {res['gpu']} "
-                      f"({res['detections_3d']} per-photo 3D boxes fused into {res['items']} items).")
-            except Exception as e:
-                print(f"     Boxer FAILED ({type(e).__name__}: {e}). Continuing without it.")
-        if track and "Furniture outlines (Grounding DINO + SAM 2)" in timings:
-            print("     Following each piece of furniture through the whole video (SAM 2 tracking)...")
-            try:
-                res = track_furniture.remote(run_id)
-                timings["Furniture tracking (SAM 2 video)"] = res["seconds"]
-                gpus["Furniture tracking (SAM 2 video)"] = res["gpu"]
-                print(f"     Tracked {res['items']} items through {res['video_frames']} video frames in "
-                      f"{res['seconds']:.0f} s on {res['gpu']} ({res['outlines_added']} outlines added, "
-                      f"{res['outlines_rejected']} rejected as drift).")
-            except Exception as e:
-                print(f"     Furniture tracking FAILED ({type(e).__name__}: {e}). Continuing without it.")
 
         print("4/4  Finding walls, doors and windows (SpatialLM) and building furniture boxes...")
         files = detect_layout.remote(run_id, src.stem, spatiallm, timings, keep_files, furniture)

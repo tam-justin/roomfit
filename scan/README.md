@@ -68,9 +68,9 @@ the `api` function (`https://<workspace>--roomfit-scan-api.modal.run`). `/start`
 under that URL.
 
 The app reuses roomtest.py's `room-model-test` Volume for runs and model weights, so cached weights
-(about 10 GB) are not downloaded again. The first deploy also builds roomtest.py's images, including the
-optional ones (VDA, Cubify, Boxer, which are never called by the job). Images that `modal run roomtest.py`
-already built are reused from Modal's cache.
+(about 10 GB) are not downloaded again. The first deploy also builds roomtest.py's images (frames,
+MapAnything, outline finder, SpatialLM). Images that `modal run roomtest.py` already built are reused from
+Modal's cache.
 
 ## Storage
 
@@ -178,7 +178,7 @@ and CPU), `gpus` (the card each step ran on, once the walls step is done), `func
 
 ### What the steps run
 
-| step | work (roomtest.py defaults: `--frames 80`, `--furniture outlines`, no backup/track/cubify/boxer; no Depth Anything 3 or SAM 3D Objects in this copy) |
+| step | work (roomtest.py defaults: `--frames 80`, `--furniture outlines`; no Video Depth Anything, SAM 2 tracking, Cubify, Boxer, Depth Anything 3 or SAM 3D Objects in this copy) |
 |---|---|
 | frames | fetch `video_url` if given; validate (ffprobe: video stream, decodes a frame, 30–120 s, ≤1.5 GiB); copy the video to the run storage; `pick_frames` (80 frames) |
 | 3d | `run_mapanything` and `find_furniture` side by side. MapAnything must succeed; the outline finder is skipped on failure, as in `modal run` |
@@ -326,5 +326,10 @@ cd scan && ~/dev/CS486/roomfit-modal-test/.venv/bin/python -m unittest discover 
   `fix_wall_chain` takes `openings` and has rule 3 (`_place_unplaced`); `resettle_items` re-snaps a box only to
   walls still beside it (`_wall_beside_box`). Also the archive's GPU pins (`MAPANYTHING_GPU`, `SPATIALLM_GPU`) and
   its `info["gpus"]` line in `main`.
+- `pipeline/roomtest.py` (Nov 30, 2026): also trimmed the scan steps the app never calls: `run_vda`
+  (`--backup`), `track_furniture` (`--track`), `run_cubify` (`--cubify`), `run_boxer` (`--boxer`), their images
+  and pins, and `pipeline/cubify_boxes.py` / `pipeline/boxer_boxes.py`. `detect_layout` is unchanged; its
+  optional branches for those steps' files (`vda.npz`, `furniture_tracked.npz`, `cubify.npz`, `boxer.json`)
+  find nothing and are skipped. Use the archive to run those comparisons.
 - `pipeline/compare_walls.py`: also looks for `../tape/known_walls_<video>.csv`.
 - Everything else is copied unchanged.
