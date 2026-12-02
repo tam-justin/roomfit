@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { lazy, Suspense, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type Ref } from "react";
 import { Link } from "react-router-dom";
 import type { Item, ItemType, Room, Vec2 } from "@roomfit/schema";
 import {
@@ -73,6 +73,7 @@ import { ReviewBanner } from "./ReviewBanner";
 import { CorrectSizeDialog, initialSizeDraft, RoomScaleNote, type SizeDraft } from "./CorrectSize";
 import { DoorsToggle, useDoorsOpen } from "../view3d/DoorsToggle";
 import { hasWebGL } from "../view3d/webgl";
+import { itemKeyCommand } from "../editor/itemKeys";
 
 const Room3D = lazy(() => import("../view3d/Room3D"));
 
@@ -188,9 +189,14 @@ function WorkspaceInner({
   // False while the 3D scene failed to show (its message replaces it); the 3D-only hint and toggle hide then too.
   const [sceneShown, setSceneShown] = useState(true);
   const show3dControls = view === "3d" && sceneShown && hasWebGL();
+  // Which way the 3D camera faces (90° turns from plan north), so the arrow keys move items relative to the screen.
+  const [heading3d, setHeading3d] = useState(0);
   // Leaving 3D unmounts the scene, so the next 3D open starts fresh (its boundary reports a new failure itself).
   useEffect(() => {
-    if (view !== "3d") setSceneShown(true);
+    if (view !== "3d") {
+      setSceneShown(true);
+      setHeading3d(0); // the next scene's camera starts facing north again
+    }
   }, [view]);
   const [doorsOpen, setDoorsOpen] = useDoorsOpen();
   const [tool, setTool] = useState<Tool>("items");
@@ -401,6 +407,42 @@ function WorkspaceInner({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [dispatch, readOnly, save, state.selectedId]);
+
+  // The plan's furniture keys, for the 3D view. Like the plan, they act only while the 3D view has focus (clicking
+  // the scene gives it focus), so dialogs, toggles and panels keep their own keys. Drags in 3D orbit the camera, so
+  // keys are the only way to edit there besides the inspector.
+  const on3dKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "Escape") {
+      // As on the plan: clear a selected door/window/mirror first, else the item.
+      if (selectedOpeningId) {
+        e.preventDefault();
+        setOpeningId(null);
+      } else if (state.selectedId) {
+        e.preventDefault();
+        dispatch({ type: "select", id: null });
+      }
+      return;
+    }
+    if (selectedOpeningId && (e.key === "Delete" || e.key === "Backspace")) {
+      // As on the plan: Delete removes the selected door/window/mirror.
+      if (!readOnly && show3dControls) {
+        e.preventDefault();
+        removeSelectedOpening(selectedOpeningId);
+      }
+      return;
+    }
+    // Same rule as the plan's `mode === "items"` (so furniture keys also work in Will it fit?).
+    const editable = !readOnly && tool !== "walls" && !pickingWall && show3dControls;
+    const it = editable && state.selectedId ? room.items.find((i) => i.id === state.selectedId) : undefined;
+    // Arrows follow the camera: ArrowUp moves away from the viewer.
+    const cmd = it ? itemKeyCommand(e.key, e.shiftKey, it, heading3d) : null;
+    if (!it || !cmd) return;
+    e.preventDefault();
+    if (cmd.type === "move") dispatch({ type: "moveItem", id: it.id, center: cmd.center });
+    else if (cmd.type === "rotate") dispatch({ type: "rotateItem", id: it.id, angle: cmd.angle });
+    else dispatch({ type: "removeItem", id: it.id });
+  };
 
   // Warn before leaving with unsaved edits.
   useEffect(() => {
@@ -705,19 +747,30 @@ function WorkspaceInner({
               highlightIds={highlightIds}
             />
           ) : (
-            <Suspense fallback={<CanvasLoading />}>
-              <Room3D
-                room={room}
-                selectedId={state.selectedId}
-                onSelect={(id) => dispatch({ type: "select", id })}
-                theme={resolvedTheme}
-                itemLevels={levels}
-                candidates={candidates}
-                doorsOpen={doorsOpen}
-                onShownChange={setSceneShown}
-                className="size-full"
-              />
-            </Suspense>
+            <div
+              // Focusable only while the scene shows; its "needs WebGL"/"couldn't show" message has nothing to operate.
+              role={show3dControls ? "application" : undefined}
+              aria-label={show3dControls ? `3D view of ${name}` : undefined}
+              tabIndex={show3dControls ? 0 : undefined}
+              onKeyDown={on3dKeyDown}
+              onPointerDown={(e) => e.currentTarget.focus({ preventScroll: true })}
+              className="size-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            >
+              <Suspense fallback={<CanvasLoading />}>
+                <Room3D
+                  room={room}
+                  selectedId={state.selectedId}
+                  onSelect={(id) => dispatch({ type: "select", id })}
+                  theme={resolvedTheme}
+                  itemLevels={levels}
+                  candidates={candidates}
+                  doorsOpen={doorsOpen}
+                  onShownChange={setSceneShown}
+                  onHeadingChange={setHeading3d}
+                  className="size-full"
+                />
+              </Suspense>
+            </div>
           )}
 
           {show3dControls && room.doors.length > 0 && (

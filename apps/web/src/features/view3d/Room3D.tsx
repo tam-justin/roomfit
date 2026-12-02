@@ -29,6 +29,7 @@ import { cn } from "../../lib/utils";
 import { hasWebGL } from "./webgl";
 import { MODEL_FILES, MODEL_YAW, modelUrl } from "./models";
 import type { Candidate } from "../plan/FloorPlan";
+import { headingQuarterTurns } from "../editor/itemKeys";
 
 /**
  * 3D view of a room. Floor (x, y) metres with Z up map to three.js as
@@ -48,6 +49,8 @@ export interface Room3DProps {
   doorsOpen?: boolean;
   /** Told when the scene fails to show (false) and when Try again brings it back (true). */
   onShownChange?: (shown: boolean) => void;
+  /** Told which way the camera faces on the plan, in 90° turns counter-clockwise from north (0–3), when it changes. */
+  onHeadingChange?: (quarterTurns: number) => void;
 }
 
 const WALL_T = 0.1;
@@ -61,9 +64,12 @@ const PALETTE = {
 /** Floor point (+ height) → three.js position. */
 const to3 = (p: V, h = 0): [number, number, number] => [p[0], h, -p[1]];
 
-export default function Room3D({ room, selectedId = null, onSelect, theme, className, itemLevels, candidates, doorsOpen = true, onShownChange }: Room3DProps) {
+export default function Room3D({ room, selectedId = null, onSelect, theme, className, itemLevels, candidates, doorsOpen = true, onShownChange, onHeadingChange }: Room3DProps) {
   const colors = PALETTE[theme];
-  const b = useMemo(() => roomBounds(room), [room]);
+  // Frame by the walls, as the plan does: item corners would move the orbit target (a camera jolt) every time a
+  // piece at the room's edge is turned or nudged. Items count only when there aren't enough walls to frame by.
+  const framingItems = room.walls.length >= 3 ? null : room.items;
+  const b = useMemo(() => roomBounds({ walls: room.walls, items: framingItems ?? [] }), [room.walls, framingItems]);
   // Beds with a headboard item right behind their head end are drawn without the model's own headboard.
   const headless = useMemo(() => {
     const hbs = room.items.filter((i) => i.type === "headboard");
@@ -135,10 +141,32 @@ export default function Room3D({ room, selectedId = null, onSelect, theme, class
             maxDistance={span * 4}
             maxPolarAngle={Math.PI / 2.1}
           />
+          {onHeadingChange && <CameraHeading onChange={onHeadingChange} />}
         </Canvas>
       </SceneBoundary>
     </div>
   );
+}
+
+const forward = new THREE.Vector3();
+const screenUp = new THREE.Vector3();
+
+/** Reports the camera's quarter-turn heading whenever it changes (checked every frame, reported only on change). */
+function CameraHeading({ onChange }: { onChange: (quarterTurns: number) => void }) {
+  const last = useRef<number | null>(null);
+  useFrame(({ camera }) => {
+    // "Away from the viewer" on the ground: the view direction plus the screen's up direction, both flattened. The
+    // second keeps it defined when looking straight down, where the view direction has no horizontal part.
+    camera.getWorldDirection(forward);
+    screenUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
+    // three (x, h, −y) → plan (x, y).
+    const turns = headingQuarterTurns([forward.x + screenUp.x, -(forward.z + screenUp.z)]);
+    if (turns !== last.current) {
+      last.current = turns;
+      onChange(turns);
+    }
+  });
+  return null;
 }
 
 function ViewMessage({ title, detail, children }: { title: string; detail: string; children?: ReactNode }) {

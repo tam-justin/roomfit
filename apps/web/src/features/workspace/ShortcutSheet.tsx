@@ -44,7 +44,7 @@ export function ShortcutSheet({ open, onOpenChange }: { open: boolean; onOpenCha
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>Keyboard shortcuts</DialogTitle>
-          <DialogDescription>Click the plan first so it has focus. Every edit can also be typed in the right-hand panel.</DialogDescription>
+          <DialogDescription>Click the plan or the 3D view first so it has focus. In 3D the arrows follow the camera, and Tab doesn't pick items. Every edit can also be typed in the right-hand panel.</DialogDescription>
         </DialogHeader>
         <div className="grid gap-4">
           {GROUPS.map((g) => (

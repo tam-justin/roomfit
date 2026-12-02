@@ -30,6 +30,7 @@ import {
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../../components/ui/tooltip";
 import { Button } from "../../components/ui/button";
 import { ITEM_ICONS } from "./itemIcons";
+import { itemKeyCommand, NUDGE, NUDGE_BIG, snapAngle } from "../editor/itemKeys";
 
 export interface ItemWarning {
   level: "bad" | "warn";
@@ -123,9 +124,6 @@ type Drag =
   | { kind: "rotate"; id: string; center: Vec2; gesture: string }
   | { kind: "corner"; corner: CornerRef; startWorld: Vec2; startPoint: Vec2; gesture: string; moved: boolean };
 
-const NUDGE = 0.05;
-const NUDGE_BIG = 0.25;
-const STEP = Math.PI / 12; // 15°
 const MIN_SCALE = 8;
 const MAX_SCALE = 1600;
 const FIT_PADDING = 64;
@@ -142,7 +140,6 @@ function fitView(b: Bounds, w: number, h: number, insetTop: number): View {
   return { scale: s, tx: w / 2 - cx * s, ty: top + availH / 2 + cy * s };
 }
 
-const snapAngle = (a: number) => Math.round(a / STEP) * STEP;
 /** Radians → degrees, rounded to 0.001° so SVG transforms stay short and stable. */
 const deg = (rad: number) => Math.round(((rad * 180) / Math.PI) * 1000) / 1000;
 
@@ -392,31 +389,12 @@ export function FloorPlan({
     }
     const it = selectedId ? itemsById.get(selectedId) : undefined;
     if (!it || !editable || mod || e.altKey) return;
-    const step = e.shiftKey ? NUDGE_BIG : NUDGE;
-    const arrows: Record<string, Vec2> = {
-      ArrowUp: [0, step],
-      ArrowDown: [0, -step],
-      ArrowLeft: [-step, 0],
-      ArrowRight: [step, 0],
-    };
-    const delta = arrows[key];
-    if (delta) {
-      e.preventDefault();
-      const c = add(it.center, delta);
-      onMoveItem?.(it.id, [Math.round(c[0] * 1000) / 1000, Math.round(c[1] * 1000) / 1000]);
-      return;
-    }
-    if (key === "r" || key === "R") {
-      // R turns clockwise by 15°, Shift+R counter-clockwise; result snaps to the 15° grid.
-      e.preventDefault();
-      const dir = e.shiftKey ? 1 : -1;
-      onRotateItem?.(it.id, snapAngle(it.angle + dir * STEP));
-      return;
-    }
-    if (key === "Delete" || key === "Backspace") {
-      e.preventDefault();
-      onRemoveItem?.(it.id);
-    }
+    const cmd = itemKeyCommand(key, e.shiftKey, it);
+    if (!cmd) return;
+    e.preventDefault();
+    if (cmd.type === "move") onMoveItem?.(it.id, cmd.center);
+    else if (cmd.type === "rotate") onRotateItem?.(it.id, cmd.angle);
+    else onRemoveItem?.(it.id);
   };
 
   const wallPx = Math.max(4, Math.min(14, 0.1 * s));
