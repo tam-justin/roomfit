@@ -1,5 +1,5 @@
 import pg from "pg";
-import { pgConfigFrom } from "./connection.js";
+import { DB_SECRET_UNAVAILABLE_CODE, INVALID_PASSWORD_CODE, markDbPasswordStale, pgConfigFrom, prepareDbPassword, type PgConfigOptions } from "./connection.js";
 import { roomStatus, type Room } from "@roomfit/schema";
 import { DbUnavailableError } from "../errors.js";
 import type { FailureSwitches } from "../failures.js";
@@ -27,7 +27,27 @@ type R = Record<string, unknown>;
 
 const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : String(v));
 
-const UNAVAILABLE_CODES = new Set(["ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "EPIPE", "57P01", "57P02", "57P03", "53300", "08000", "08001", "08003", "08004", "08006"]);
+const UNAVAILABLE_CODES = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EPIPE",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "57P01",
+  "57P02",
+  "57P03",
+  "53300",
+  "08000",
+  "08001",
+  "08003",
+  "08004",
+  "08006",
+  // The database password couldn't be read from Secrets Manager in time (db/connection.ts).
+  DB_SECRET_UNAVAILABLE_CODE,
+]);
 /** Deadlock / serialization failure: the transaction was rolled back and is safe to retry. */
 const CONFLICT_CODES = new Set(["40P01", "40001"]);
 
@@ -190,11 +210,14 @@ export interface PgRepositoryOptions {
   failures?: FailureSwitches;
   connectionTimeoutMillis?: number;
   statementTimeoutMillis?: number;
+  /** Tests: options for `pgConfigFrom` (secret fetcher, signer, logger). */
+  pgConfig?: PgConfigOptions;
 }
 
 export function createPgRepository(opts: PgRepositoryOptions): Repository {
+  const pgConfig = pgConfigFrom(opts.connectionString, opts.pgConfig);
   const pool = new pg.Pool({
-    ...pgConfigFrom(opts.connectionString),
+    ...pgConfig,
     max: opts.max ?? 1,
     connectionTimeoutMillis: opts.connectionTimeoutMillis ?? 5000,
     statement_timeout: opts.statementTimeoutMillis ?? 15000,
@@ -931,7 +954,21 @@ export function createPgRepository(opts: PgRepositoryOptions): Repository {
         throw new DbUnavailableError();
       }
       try {
-        return await fn(a);
+        // Read a Secrets Manager password before pg opens a socket (cached after the first call), so a failed fetch
+        // never leaves a half-open connection to RDS.
+        const auth = await prepareDbPassword(pgConfig);
+        try {
+          return await fn(a);
+        } catch (e) {
+          // The database refused a password from Secrets Manager: mark it stale so the next operation reads it again.
+          if ((e as { code?: string })?.code === INVALID_PASSWORD_CODE && markDbPasswordStale(pgConfig) && !auth.fresh) {
+            // It came from the cache, so it may have been changed since: a retryable 503, and the caller's retry reads
+            // the new one. No retry here, so the op stays inside the db Lambda's time budget. A password read for this
+            // very op and refused is a credentials fault: the 28P01 is thrown as is (500).
+            throw new DbUnavailableError("The database refused the stored password; please try again");
+          }
+          throw e;
+        }
       } catch (e) {
         if (isConnectionError(e)) throw new DbUnavailableError();
         if (CONFLICT_CODES.has((e as { code?: string })?.code ?? "")) throw new DbUnavailableError("The database was busy; please try again");

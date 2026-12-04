@@ -1,9 +1,17 @@
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect, createServer as createNetServer, type AddressInfo, type Socket } from "node:net";
 import { describe, expect, it } from "vitest";
 import {
   createLambdaRepository,
   createModalAwsWorker,
+  createPgRepository,
+  createSecretsManagerFetcher,
+  DbSecretUnavailableError,
+  prepareDbPassword,
+  markDbPasswordStale,
+  isConnectionError,
+  resetDbSecretAlerts,
+  runMigrations,
   createQueueTasks,
   createRuntime,
   createS3Storage,
@@ -23,6 +31,7 @@ import {
   type Storage,
   type WorkflowSteps,
 } from "../src/index.js";
+import { DEFAULT_SECRET_TIMEOUT_MS, SDK_ATTEMPT } from "../src/db/connection.js";
 import { createMemoryLogger } from "../src/log.js";
 
 /** Settings every outside-VPC function has on AWS. */
@@ -35,7 +44,12 @@ const OUTSIDE = {
   TURNSTILE_EXPECTED_HOSTNAME: "roomfit.app",
   S3_BUCKET: "roomfit-data-123",
 };
-const VPC = { RUNTIME: "aws", PLACEMENT: "vpc", DATABASE_URL: "postgres://roomfit_app@db.internal:5432/roomfit?auth=rds-iam", S3_BUCKET: "roomfit-data-123" };
+const VPC = {
+  RUNTIME: "aws",
+  PLACEMENT: "vpc",
+  DATABASE_URL: "postgres://roomfit_app@db.internal:5432/roomfit?auth=secret&secret=roomfit/db-app",
+  S3_BUCKET: "roomfit-data-123",
+};
 
 describe("Secrets Manager config source", () => {
   it("reads roomfit/app once; secret keys win over env, env fills the rest", async () => {
@@ -68,7 +82,7 @@ describe("Secrets Manager config source", () => {
     expect(config.ai.serviceAccountJson).toBe('{"type":"service_account"}');
   });
 
-  it("skips Secrets Manager inside the VPC (no route to it)", async () => {
+  it("skips roomfit/app inside the VPC (no provider secrets there)", async () => {
     const src = createSecretsManagerSource({
       env: VPC,
       getSecretString: async () => {
@@ -91,11 +105,392 @@ describe("Secrets Manager config source", () => {
   });
 });
 
-describe("IAM database sign-in", () => {
+describe("database sign-in from Secrets Manager", () => {
+  const HOST = "db.abc.us-east-1.rds.amazonaws.com";
+  const APP_URL = `postgres://roomfit_app@${HOST}:5432/roomfit?auth=secret&secret=roomfit/db-app`;
+  const rdsSecret = (o: Record<string, unknown>) => JSON.stringify({ engine: "postgres", host: HOST, port: 5432, dbInstanceIdentifier: "roomfit", ...o });
+
   it("passes a plain URL through unchanged", () => {
     const url = "postgres://roomfit:roomfit@localhost:5433/roomfit";
     expect(pgConfigFrom(url)).toEqual({ connectionString: url });
   });
+
+  it("reads the password from the named secret, with verified TLS and no connection string", async () => {
+    const asked: string[] = [];
+    const cfg = pgConfigFrom(APP_URL, {
+      getSecretString: async (id) => {
+        asked.push(id);
+        return rdsSecret({ username: "roomfit_app", password: "s3cret-pw" });
+      },
+    });
+    expect(cfg).toMatchObject({ host: HOST, port: 5432, user: "roomfit_app", database: "roomfit", ssl: { rejectUnauthorized: true } });
+    expect(cfg.connectionString).toBeUndefined();
+    const password = cfg.password as () => Promise<string>;
+    expect(await password()).toBe("s3cret-pw");
+    expect(asked).toEqual(["roomfit/db-app"]);
+  });
+
+  it("fetches the secret once per cold start, even across configs and concurrent connections", async () => {
+    let calls = 0;
+    const getSecretString = async () => {
+      calls++;
+      return rdsSecret({ username: "roomfit_app", password: "pw" });
+    };
+    const a = pgConfigFrom(APP_URL, { getSecretString }).password as () => Promise<string>;
+    const b = pgConfigFrom(APP_URL, { getSecretString }).password as () => Promise<string>;
+    expect(await Promise.all([a(), a(), b()])).toEqual(["pw", "pw", "pw"]);
+    expect(calls).toBe(1);
+  });
+
+  it("caches per secret: the migrator's secret is fetched separately", async () => {
+    const asked: string[] = [];
+    const getSecretString = async (id: string) => {
+      asked.push(id);
+      return id === "roomfit/db-app" ? rdsSecret({ username: "roomfit_app", password: "app-pw" }) : rdsSecret({ username: "roomfit_migrator", password: "mig-pw" });
+    };
+    const app = pgConfigFrom(APP_URL, { getSecretString });
+    const mig = pgConfigFrom(`postgres://roomfit_migrator@${HOST}:5432/roomfit?auth=secret&secret=roomfit/db-migrator`, { getSecretString });
+    expect(await (app.password as () => Promise<string>)()).toBe("app-pw");
+    expect(await (mig.password as () => Promise<string>)()).toBe("mig-pw");
+    expect(asked).toEqual(["roomfit/db-app", "roomfit/db-migrator"]);
+  });
+
+  it("doesn't cache a failed fetch: the next connection tries again", async () => {
+    let calls = 0;
+    const cfg = pgConfigFrom(APP_URL, {
+      getSecretString: async () => {
+        if (++calls === 1) throw Object.assign(new Error("connect ETIMEDOUT"), { name: "TimeoutError" });
+        return rdsSecret({ username: "roomfit_app", password: "pw" });
+      },
+    });
+    const password = cfg.password as () => Promise<string>;
+    await expect(password()).rejects.toThrow(DbSecretUnavailableError);
+    expect(await password()).toBe("pw");
+    expect(calls).toBe(2);
+  });
+
+  it("refuses a secret without a password, or not JSON, without echoing it", async () => {
+    const pw = (raw: string | undefined) => pgConfigFrom(APP_URL, { getSecretString: async () => raw }).password as () => Promise<string>;
+    await expect(pw("hunter2")()).rejects.toThrow(/roomfit\/db-app is not a JSON object with a password/);
+    await expect(pw("hunter2")()).rejects.not.toThrow(/hunter2/);
+    await expect(pw(undefined)()).rejects.toThrow(/not a JSON object/);
+    await expect(pw(JSON.stringify({ username: "roomfit_app", password: "" }))()).rejects.toThrow(/roomfit\/db-app has no password/);
+    await expect(pw(JSON.stringify(["hunter2"]))()).rejects.toThrow(/not a JSON object/);
+  });
+
+  it("refuses another user's secret, naming the users but not the password", async () => {
+    const password = pgConfigFrom(APP_URL, { getSecretString: async () => rdsSecret({ username: "roomfit_migrator", password: "mig-pw" }) }).password as () => Promise<string>;
+    const err = await password().catch((e: Error) => e);
+    expect(String(err)).toMatch(/for database user roomfit_migrator, not roomfit_app/);
+    expect(String(err)).not.toMatch(/mig-pw/);
+  });
+
+  it("checks the username for every user reading a secret, not only the first", async () => {
+    const getSecretString = async () => rdsSecret({ username: "roomfit_app", password: "app-pw" });
+    expect(await (pgConfigFrom(APP_URL, { getSecretString }).password as () => Promise<string>)()).toBe("app-pw");
+    const wrongUser = pgConfigFrom(`postgres://roomfit_migrator@${HOST}:5432/roomfit?auth=secret&secret=roomfit/db-app`, { getSecretString });
+    await expect((wrongUser.password as () => Promise<string>)()).rejects.toThrow(/for database user roomfit_app, not roomfit_migrator/);
+  });
+
+  it("times out a hung fetch as 'database unavailable', and the next connection fetches again", async () => {
+    let calls = 0;
+    const cfg = pgConfigFrom(APP_URL, {
+      secretTimeoutMs: 20,
+      log: createMemoryLogger(),
+      getSecretString: () => (++calls === 1 ? new Promise<string>(() => {}) : Promise.resolve(rdsSecret({ username: "roomfit_app", password: "pw" }))),
+    });
+    const password = cfg.password as () => Promise<string>;
+    const err = await password().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DbSecretUnavailableError);
+    expect(isConnectionError(err)).toBe(true);
+    expect(await password()).toBe("pw");
+    expect(calls).toBe(2);
+  });
+
+  it("reports Secrets Manager timeouts, throttling and 5xx as 'database unavailable', but not access denied", async () => {
+    const failWith = (e: Error) => pgConfigFrom(APP_URL, { log: createMemoryLogger(), getSecretString: async () => Promise.reject(e) }).password as () => Promise<string>;
+    for (const transient of [
+      Object.assign(new Error("socket timed out"), { name: "TimeoutError" }),
+      Object.assign(new Error("Rate exceeded"), { name: "ThrottlingException", $metadata: { httpStatusCode: 400 } }),
+      Object.assign(new Error("boom"), { name: "InternalServiceError", $metadata: { httpStatusCode: 500 } }),
+      Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
+    ]) {
+      const err = await failWith(transient)().catch((e: unknown) => e);
+      expect(err, transient.name).toBeInstanceOf(DbSecretUnavailableError);
+      expect(isConnectionError(err)).toBe(true);
+    }
+    const denied = Object.assign(new Error("not authorized to perform secretsmanager:GetSecretValue"), { name: "AccessDeniedException", $metadata: { httpStatusCode: 400 } });
+    const err = await failWith(denied)().catch((e: unknown) => e);
+    expect(err).toBe(denied);
+    expect(isConnectionError(err)).toBe(false);
+  });
+
+  it("markDbPasswordStale makes the next operation read again, and a prepared handshake never waits on that read", async () => {
+    let calls = 0;
+    let release: (() => void) | undefined;
+    const getSecretString = async () => {
+      const n = ++calls;
+      // The second read hangs until released, like a slow Secrets Manager.
+      if (n === 2) await new Promise<void>((r) => (release = r));
+      return rdsSecret({ username: "roomfit_app", password: `pw-${n}` });
+    };
+    const cfg = pgConfigFrom(APP_URL, { getSecretString });
+    const handshake = cfg.password as () => Promise<string>;
+    expect(await prepareDbPassword(cfg)).toEqual({ secret: true, fresh: true });
+    expect(await prepareDbPassword(cfg)).toEqual({ secret: true, fresh: false });
+    // Op B has prepared (pw-1). Op A's 28P01 marks it stale, then op C's prepare starts a fresh read that hangs.
+    expect(markDbPasswordStale(cfg)).toBe(true);
+    const opC = prepareDbPassword(cfg);
+    await new Promise((r) => setTimeout(r, 0)); // the read starts on the next tick
+    expect(calls).toBe(2);
+    // B's handshake uses the last good password at once, not C's unfinished read.
+    expect(await handshake()).toBe("pw-1");
+    release!();
+    expect(await opC).toEqual({ secret: true, fresh: true });
+    expect(await handshake()).toBe("pw-2");
+    // A plain URL has no secret to mark.
+    expect(markDbPasswordStale(pgConfigFrom("postgres://u:p@localhost:5433/db"))).toBe(false);
+  });
+
+  it("marks only the refused secret stale, not another user's", async () => {
+    let calls = 0;
+    const getSecretString = async (id: string) => {
+      calls++;
+      return id === "roomfit/db-app" ? rdsSecret({ username: "roomfit_app", password: "app" }) : rdsSecret({ username: "roomfit_migrator", password: "mig" });
+    };
+    const app = pgConfigFrom(APP_URL, { getSecretString });
+    const mig = pgConfigFrom(`postgres://roomfit_migrator@${HOST}:5432/roomfit?auth=secret&secret=roomfit/db-migrator`, { getSecretString });
+    await prepareDbPassword(app);
+    await prepareDbPassword(mig);
+    markDbPasswordStale(app);
+    expect(await prepareDbPassword(mig)).toEqual({ secret: true, fresh: false });
+    expect(await prepareDbPassword(app)).toEqual({ secret: true, fresh: true });
+    expect(calls).toBe(3);
+  });
+
+  it("the SDK limits fit the cap: one attempt, with a hard per-attempt limit below DEFAULT_SECRET_TIMEOUT_MS", () => {
+    expect(SDK_ATTEMPT.maxAttempts).toBe(1);
+    expect(SDK_ATTEMPT.connectionTimeout).toBeLessThan(SDK_ATTEMPT.requestTimeout);
+    expect(SDK_ATTEMPT.requestTimeout).toBeLessThan(DEFAULT_SECRET_TIMEOUT_MS);
+  });
+
+  it("the SDK fetcher's per-attempt limit is enforced: a stalled endpoint gets one attempt, ended by the SDK", async () => {
+    // Accepts the connection and never answers, like an endpoint stalling after TCP connect.
+    let connections = 0;
+    const sockets: Socket[] = [];
+    const stall = createNetServer((s) => {
+      connections++;
+      sockets.push(s);
+    });
+    await new Promise<void>((resolve) => stall.listen(0, "127.0.0.1", resolve));
+    const { port } = stall.address() as AddressInfo;
+    const warnings: unknown[] = [];
+    const warn = console.warn;
+    console.warn = (...args: unknown[]) => void warnings.push(args);
+    try {
+      const fetch = createSecretsManagerFetcher({
+        region: "us-east-1",
+        endpoint: `http://127.0.0.1:${port}`,
+        credentials: { accessKeyId: "test", secretAccessKey: "test" },
+      });
+      // A large outer cap, so only the SDK's own limit can end the read (no race with wall-clock timing under load).
+      const password = pgConfigFrom(APP_URL, { log: createMemoryLogger(), getSecretString: fetch, secretTimeoutMs: 10_000 }).password as () => Promise<string>;
+      const started = Date.now();
+      const err = await password().catch((e: unknown) => e);
+      const took = Date.now() - started;
+      expect(err).toBeInstanceOf(DbSecretUnavailableError);
+      // Ended by the SDK (its TimeoutError is the cause), not by the outer cap.
+      expect((err as Error).cause).toMatchObject({ name: "TimeoutError" });
+      expect(connections).toBe(1);
+      expect(took).toBeGreaterThanOrEqual(SDK_ATTEMPT.requestTimeout - 50);
+      expect(took).toBeLessThan(5000);
+    } finally {
+      console.warn = warn;
+      for (const s of sockets) s.destroy();
+      stall.close();
+    }
+  });
+
+  it("writes one ALERT line a minute per secret when Secrets Manager doesn't answer (likely the endpoint)", async () => {
+    resetDbSecretAlerts();
+    const log = createMemoryLogger();
+    const password = pgConfigFrom(APP_URL, {
+      log,
+      getSecretString: async () => Promise.reject(Object.assign(new Error("socket timed out"), { name: "TimeoutError" })),
+    }).password as () => Promise<string>;
+    await expect(password()).rejects.toThrow(DbSecretUnavailableError);
+    await expect(password()).rejects.toThrow(DbSecretUnavailableError);
+    const alerts = log.lines.filter((l) => l.msg === "ALERT");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({ kind: "alert", code: "db_secret_unavailable", cause: "TimeoutError" });
+    expect(String(alerts[0]!.message)).toMatch(/roomfit\/db-app.*interface endpoint/);
+
+    // Access denied is thrown as is, without the endpoint ALERT.
+    resetDbSecretAlerts();
+    const denied = createMemoryLogger();
+    const deniedPw = pgConfigFrom(APP_URL, {
+      log: denied,
+      getSecretString: async () => Promise.reject(Object.assign(new Error("denied"), { name: "AccessDeniedException", $metadata: { httpStatusCode: 400 } })),
+    }).password as () => Promise<string>;
+    await expect(deniedPw()).rejects.toThrow("denied");
+    expect(denied.lines).toEqual([]);
+  });
+
+  it("the repository reads the password before opening a socket: a failed fetch never connects to the database", async () => {
+    let connections = 0;
+    const server = createNetServer((socket) => {
+      connections++;
+      socket.destroy();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const repo = createPgRepository({
+        connectionString: `postgres://roomfit_app@127.0.0.1:${port}/roomfit?auth=secret&secret=roomfit/db-app`,
+        connectionTimeoutMillis: 1000,
+        pgConfig: { log: createMemoryLogger(), getSecretString: async () => Promise.reject(Object.assign(new Error("socket timed out"), { name: "TimeoutError" })) },
+      });
+      await expect(repo.ping()).rejects.toBeInstanceOf(DbUnavailableError);
+      await repo.close();
+      expect(connections).toBe(0);
+    } finally {
+      server.close();
+    }
+  });
+
+  // The auth=secret retry rules are in pgAuthRetry.test.ts (they need verified TLS, which the local Postgres lacks).
+  it("a plain URL refused with 28P01: no retry and the cached secret passwords are kept; the error is thrown", async () => {
+    let calls = 0;
+    const getSecretString = async () => rdsSecret({ username: "roomfit_app", password: `pw-${++calls}` });
+    const password = pgConfigFrom(APP_URL, { getSecretString }).password as () => Promise<string>;
+    expect(await password()).toBe("pw-1");
+
+    // The test Postgres refuses a wrong password with 28P01. A counting proxy in front of it shows there's no retry.
+    const real = new URL(process.env.DATABASE_URL ?? "postgres://roomfit:roomfit@localhost:5433/roomfit");
+    let connections = 0;
+    const proxy = createNetServer((client) => {
+      connections++;
+      const upstream = connect(Number(real.port || 5432), real.hostname);
+      client.pipe(upstream).pipe(client);
+      const close = () => {
+        client.destroy();
+        upstream.destroy();
+      };
+      client.on("error", close).on("close", close);
+      upstream.on("error", close).on("close", close);
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+    const wrong = new URL(real);
+    wrong.password = "not-the-password";
+    wrong.hostname = "127.0.0.1";
+    wrong.port = String((proxy.address() as AddressInfo).port);
+    try {
+      const repo = createPgRepository({ connectionString: wrong.toString(), connectionTimeoutMillis: 2000 });
+      await expect(repo.ping()).rejects.toMatchObject({ code: "28P01" });
+      await repo.close();
+      expect(connections).toBe(1);
+      expect(await password()).toBe("pw-1");
+
+      await expect(runMigrations({ connectionString: wrong.toString(), dir: "/nonexistent" })).rejects.toMatchObject({ code: "28P01" });
+      expect(connections).toBe(2);
+      expect(await password()).toBe("pw-1");
+    } finally {
+      proxy.close();
+    }
+  });
+
+  it("runMigrations fails fast when the database doesn't answer (connect timeout)", async () => {
+    // Accepts the TCP connection and never says anything, like a half-reachable database.
+    const sockets: Socket[] = [];
+    const silent = createNetServer((s) => void sockets.push(s));
+    await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
+    const { port } = silent.address() as AddressInfo;
+    try {
+      const started = Date.now();
+      await expect(runMigrations({ connectionString: `postgres://u:p@127.0.0.1:${port}/db`, dir: "/nonexistent", connectTimeoutMs: 200 })).rejects.toThrow(/timeout/i);
+      expect(Date.now() - started).toBeLessThan(2000);
+    } finally {
+      for (const s of sockets) s.destroy();
+      silent.close();
+    }
+  });
+
+  it("a fetcher that throws synchronously is reported, and leaves no timer to reject later", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown) => unhandled.push(e);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const password = pgConfigFrom(APP_URL, {
+        secretTimeoutMs: 20,
+        getSecretString: () => {
+          throw new Error("sync boom");
+        },
+      }).password as () => Promise<string>;
+      await expect(password()).rejects.toThrow("sync boom");
+      await new Promise((r) => setTimeout(r, 60));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("refuses an unknown auth= value, or secret= without auth=secret, instead of falling back to a plain URL", () => {
+    expect(() => pgConfigFrom(`postgres://roomfit_app@${HOST}:5432/roomfit?auth=secrets&secret=roomfit/db-app`)).toThrow(/auth=secrets is not secret or rds-iam/);
+    expect(() => pgConfigFrom(`postgres://roomfit_app@${HOST}:5432/roomfit?auth=&secret=roomfit/db-app`)).toThrow(/auth= is not secret or rds-iam/);
+    expect(() => pgConfigFrom(`postgres://roomfit_app@${HOST}:5432/roomfit?secret=roomfit/db-app`)).toThrow(/secret= needs auth=secret/);
+    expect(() => pgConfigFrom(`postgres://roomfit_app@${HOST}:5432/roomfit?auth=rds-iam&secret=roomfit/db-app`)).toThrow(/secret= needs auth=secret/);
+    // A host stored with its port gives host:5432:5432, which doesn't parse: refused, not passed on as a plain URL.
+    expect(() => pgConfigFrom(`postgres://roomfit_app@${HOST}:5432:5432/roomfit?auth=secret&secret=roomfit/db-app`)).toThrow(/not a valid URL/);
+    expect(() => pgConfigFrom(`postgres://roomfit_app@${HOST}:5432:5432/roomfit?auth=secret&secret=roomfit/db-app`)).not.toThrow(/roomfit_app|db-app/);
+    // Other query parameters on a plain URL are still passed through.
+    expect(pgConfigFrom("postgres://u:p@localhost:5433/db?sslmode=disable")).toEqual({ connectionString: "postgres://u:p@localhost:5433/db?sslmode=disable" });
+  });
+
+  it("counts socket errors that never reached Secrets Manager (any code, AggregateError) as unavailable; names the code in the ALERT", async () => {
+    resetDbSecretAlerts();
+    const log = createMemoryLogger();
+    const failWith = (e: unknown) => pgConfigFrom(APP_URL, { log, getSecretString: async () => Promise.reject(e) }).password as () => Promise<string>;
+    const aborted = Object.assign(new Error("socket hang up"), { code: "ECONNABORTED" });
+    await expect(failWith(aborted)()).rejects.toBeInstanceOf(DbSecretUnavailableError);
+    await expect(failWith(new AggregateError([new Error("a"), new Error("b")], "connect failed"))()).rejects.toBeInstanceOf(DbSecretUnavailableError);
+    for (const transient of [
+      Object.assign(new Error("getaddrinfo EAI_FAIL"), { code: "EAI_FAIL" }),
+      Object.assign(new Error("getaddrinfo EAI_NONAME"), { code: "EAI_NONAME" }),
+      Object.assign(new Error("connect timeout"), { code: "ERR_SOCKET_CONNECTION_TIMEOUT" }),
+      Object.assign(new Error("slow down"), { name: "SomethingUnmodeled", $metadata: { httpStatusCode: 429 } }),
+      Object.assign(new Error("slow down"), { name: "TooManyRequestsException", $metadata: { httpStatusCode: 400 } }),
+    ]) {
+      await expect(failWith(transient)(), transient.message).rejects.toBeInstanceOf(DbSecretUnavailableError);
+    }
+    // A plain error with no code and no HTTP status (a bug, not the network) is thrown as is, and so are Node's ERR_*
+    // and OpenSSL's certificate errors: setup faults, not outages.
+    const bug = new TypeError("cannot read properties of undefined");
+    await expect(failWith(bug)()).rejects.toBe(bug);
+    for (const code of ["ERR_INVALID_ARG_TYPE", "ERR_TLS_CERT_ALTNAME_INVALID", "CERT_HAS_EXPIRED", "UNABLE_TO_VERIFY_LEAF_SIGNATURE"]) {
+      const certError = Object.assign(new Error(code), { code });
+      await expect(failWith(certError)(), code).rejects.toBe(certError);
+    }
+    expect(log.lines.filter((l) => l.msg === "ALERT")[0]).toMatchObject({ cause: "ECONNABORTED" });
+  });
+
+  it("EHOSTUNREACH and ENETUNREACH on the database socket count as 'database unavailable'", () => {
+    expect(isConnectionError(Object.assign(new Error("connect EHOSTUNREACH"), { code: "EHOSTUNREACH" }))).toBe(true);
+    expect(isConnectionError(Object.assign(new Error("connect ENETUNREACH"), { code: "ENETUNREACH" }))).toBe(true);
+  });
+
+  it("accepts a secret holding only a password (no username key)", async () => {
+    const password = pgConfigFrom(APP_URL, { getSecretString: async () => JSON.stringify({ password: "pw" }) }).password as () => Promise<string>;
+    expect(await password()).toBe("pw");
+  });
+
+  it("refuses a secret URL with a password, without a user, or without secret=", () => {
+    expect(() => pgConfigFrom(`postgres://u:pw@${HOST}:5432/db?auth=secret&secret=roomfit/db-app`)).toThrow(/auth=secret must not contain a password/);
+    expect(() => pgConfigFrom(`postgres://${HOST}:5432/db?auth=secret&secret=roomfit/db-app`)).toThrow(/needs a user/);
+    expect(() => pgConfigFrom(`postgres://roomfit_app@${HOST}:5432/roomfit?auth=secret`)).toThrow(/needs secret=<secret id>/);
+  });
+});
+
+describe("IAM database sign-in (kept, unused)", () => {
 
   it("uses a signed token as the password, with verified TLS, for auth=rds-iam", async () => {
     const signed: unknown[] = [];
@@ -572,7 +967,7 @@ describe("runtime on AWS", () => {
     }
   });
 
-  it("inside the VPC: the pg repository (IAM sign-in), never the db Lambda", async () => {
+  it("inside the VPC: the pg repository (password from Secrets Manager), never the db Lambda", async () => {
     const rt = createRuntime(loadConfig(VPC));
     expect(rt.devAuth).toBeNull();
     expect(rt.scanWorker.kind).toBe("modal-aws");

@@ -14,7 +14,7 @@ import { createLocalWorkflow, createStepFunctionsWorkflow, type LocalWorkflowTim
 
 /**
  * Picks every adapter for the configured runtime. This is the ONLY place that knows local vs AWS.
- * AWS (`RUNTIME=aws`, see DEPLOY-NOTES.md): `PLACEMENT=vpc` functions use pg against RDS (IAM token sign-in),
+ * AWS (`RUNTIME=aws`, see DEPLOY-NOTES.md): `PLACEMENT=vpc` functions use pg against RDS (password from Secrets Manager),
  * `PLACEMENT=outside` functions reach the database through the internal `db` Lambda; workflow -> Step Functions,
  * tasks -> the `roomfit-jobs` SQS queue, scanWorker -> Modal with pre-signed S3 links, auth -> Cognito authorizer
  * claims (no dev login), alerts -> ALERT log lines in CloudWatch Logs (no SNS).

@@ -20,8 +20,10 @@ export interface SecretsManagerSourceOptions {
  * are env-var names: `TURNSTILE_SECRET`, `MODAL_SCAN_KEY`, `GOOGLE_SERVICE_ACCOUNT_JSON`) and returns a source
  * where those keys win over Lambda env vars. Other keys in the secret are ignored.
  *
- * `PLACEMENT=vpc` functions skip Secrets Manager: the private subnets have no route to it (no NAT, no interface
- * endpoint), and they need no provider secret (they sign in to RDS with an IAM token).
+ * `PLACEMENT=vpc` functions skip `roomfit/app`: they need no provider secret, and nothing outside the database
+ * password should reach them. They do reach Secrets Manager (an interface endpoint in the private subnets), but
+ * only to read their database password (`roomfit/db-app` or `roomfit/db-migrator`), which `pgConfigFrom`
+ * (`db/connection.ts`) fetches from the `secret=` named in `DATABASE_URL`.
  */
 export function createSecretsManagerSource(opts: SecretsManagerSourceOptions = {}): AsyncConfigSource {
   const env = opts.env ?? process.env;

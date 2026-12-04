@@ -62,11 +62,13 @@ params:
   prod:
     labRoleArn: arn:aws:iam::${aws:accountId}:role/LabRole
     runtime: aws
-    # IAM database sign-in (no password anywhere): the app signs an auth token with LabRole and uses it as the
-    # password, over verified TLS (packages/adapters/src/db/connection.ts). `roomfit_app` and `roomfit_migrator`
-    # are database users with `GRANT rds_iam` (runbook, plans/6-deploy-runbook.md); /roomfit/db-host is the RDS endpoint hostname.
-    databaseUrl: postgres://roomfit_app@${ssm:/roomfit/db-host}:5432/roomfit?auth=rds-iam
-    migrateDatabaseUrl: postgres://roomfit_migrator@${ssm:/roomfit/db-host}:5432/roomfit?auth=rds-iam
+    # Password sign-in over verified TLS (packages/adapters/src/db/connection.ts). The URL holds no password: the app
+    # reads it at cold start from the Secrets Manager secret named by `secret=` (JSON with a `password` key), through
+    # the Secrets Manager interface endpoint in the private subnets. IAM database sign-in (`auth=rds-iam`) is still
+    # supported in code but unused: LabRole has no `rds-db:connect`. `roomfit_app` and `roomfit_migrator` are plain
+    # password users (runbook, plans/6-deploy-runbook.md); /roomfit/db-host is the RDS endpoint hostname.
+    databaseUrl: postgres://roomfit_app@${ssm:/roomfit/db-host}:5432/roomfit?auth=secret&secret=roomfit/db-app
+    migrateDatabaseUrl: postgres://roomfit_migrator@${ssm:/roomfit/db-host}:5432/roomfit?auth=secret&secret=roomfit/db-migrator
     # Outside-VPC functions never get a database URL; they reach the database through the internal db Lambda.
     outsideDatabaseUrl: ""
     dbFunctionName: ${self:service}-${sls:stage}-db
@@ -113,7 +115,8 @@ custom:
       securityGroupIds:
         - ${param:lambdaSecurityGroup}
   vpc: ${self:custom.vpcByStage.${sls:stage}}
-  # Inside-VPC functions: the database URL (IAM sign-in, no password) and PLACEMENT=vpc always travel together.
+  # Inside-VPC functions: the database URL (no password in it; the password comes from Secrets Manager) and
+  # PLACEMENT=vpc always travel together.
   # The runtime refuses to start when they don't match (packages/adapters/src/config.ts).
   dbEnv:
     DATABASE_URL: ${param:databaseUrl}
@@ -298,11 +301,20 @@ functions:
     # Internal: outside-VPC functions invoke it with { op, args } for every database call (named repository ops only).
     db:
       handler: apps/api/src/lambda.db
-      # Above the 15 s statement_timeout (so Postgres cancels a slow op cleanly) and below the callers' 20 s invoke
-      # timeout (so a stuck op still ends as a clean 503 inside their 28 s).
+      # Above its worst case, so Postgres (not Lambda) cancels a slow op cleanly: on a cold start the database password
+      # read from Secrets Manager (capped at 1.2 s, packages/adapters/src/db/connection.ts), the 1.5 s connect below
+      # and the 15 s statement_timeout, 17.7 s. Below the callers' 20 s invoke timeout with ~2 s to spare for the cold
+      # start's init and the invoke itself, so a stuck op still ends as a clean 503 inside their 28 s. Not covered: a
+      # transaction of several long statements (statement_timeout is per statement); if one runs past 18 s, Lambda
+      # ends it, the dropped connection makes Postgres roll back, and the caller sees a 503.
       timeout: 18
       vpc: ${self:custom.vpc}
-      environment: ${self:custom.dbEnv}
+      environment:
+        DATABASE_URL: ${param:databaseUrl}
+        PLACEMENT: vpc
+        NODE_EXTRA_CA_CERTS: ${param:nodeExtraCaCerts}
+        # Part of the 18 s budget above (the default is 5 s).
+        DB_CONNECT_TIMEOUT_MS: "1500"
 
     # Internal: answers `ping` only (same code as db). The scheduled jobs and GET /status check the database through
     # it, so their failed pings while RDS is stopped count against dbProbe, which no alarm watches, not db.
@@ -374,7 +386,7 @@ functions:
       timeout: 300
       vpc: ${self:custom.vpc}
       environment:
-        # Schema owner, not the app user (both sign in with IAM tokens).
+        # Schema owner, not the app user (its password is in roomfit/db-migrator).
         DATABASE_URL: ${param:migrateDatabaseUrl}
         PLACEMENT: vpc
         NODE_EXTRA_CA_CERTS: ${param:nodeExtraCaCerts}

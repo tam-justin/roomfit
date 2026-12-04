@@ -87,7 +87,7 @@ describe("config", () => {
   });
 
   it("RUNTIME=aws needs an explicit PLACEMENT that matches the database settings", () => {
-    const vpc = { RUNTIME: "aws", PLACEMENT: "vpc", DATABASE_URL: "postgres://roomfit_app@db.internal:5432/roomfit?auth=rds-iam" };
+    const vpc = { RUNTIME: "aws", PLACEMENT: "vpc", DATABASE_URL: "postgres://roomfit_app@db.internal:5432/roomfit?auth=secret&secret=roomfit/db-app" };
     const outside = { RUNTIME: "aws", PLACEMENT: "outside", DB_FUNCTION_NAME: "roomfit-prod-db", DB_PROBE_FUNCTION_NAME: "roomfit-prod-dbProbe", TURNSTILE_SECRET: "0x4AAAAAAA-real", TURNSTILE_EXPECTED_HOSTNAME: "roomfit.app" };
     // Inside the VPC: no Turnstile secret needed (it never checks tokens).
     expect(loadConfig(vpc).aws.placement).toBe("vpc");

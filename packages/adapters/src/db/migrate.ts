@@ -1,15 +1,23 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import pg from "pg";
-import { pgConfigFrom } from "./connection.js";
+import { INVALID_PASSWORD_CODE, markDbPasswordStale, pgConfigFrom, prepareDbPassword } from "./connection.js";
 
 /**
  * Applies `*.sql` files in filename order, each in its own transaction, recorded in `schema_migrations`.
  * Locally run by `npm run migrate`; on AWS by the one-off `migrate` Lambda inside the VPC (files bundled with it).
  */
-export async function runMigrations(opts: { connectionString: string; dir: string }): Promise<{ applied: string[]; skipped: string[] }> {
-  const client = new pg.Client(pgConfigFrom(opts.connectionString));
-  await client.connect();
+export async function runMigrations(opts: { connectionString: string; dir: string; connectTimeoutMs?: number }): Promise<{ applied: string[]; skipped: string[] }> {
+  // A stopped or unreachable database fails fast instead of waiting for the OS TCP timeout (or the Lambda's 300 s).
+  const config = { ...pgConfigFrom(opts.connectionString), connectionTimeoutMillis: opts.connectTimeoutMs ?? 5000 };
+  // Read a Secrets Manager password before opening the socket, so a failed fetch leaves no half-open connection.
+  await prepareDbPassword(config);
+  const client = new pg.Client(config);
+  await client.connect().catch((e: unknown) => {
+    // A changed migrator password: read the secret again on the next run instead of reusing the cached one.
+    if ((e as { code?: string })?.code === INVALID_PASSWORD_CODE) markDbPasswordStale(config);
+    throw e;
+  });
   try {
     await client.query(`CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`);
     // One migrator at a time.
