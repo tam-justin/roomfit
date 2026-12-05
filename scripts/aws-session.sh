@@ -16,10 +16,17 @@ JOB_WORKER=roomfit-prod-jobWorker
 
 param() { aws ssm get-parameter --name "$1" --query Parameter.Value --output text; }
 db_status() { aws rds describe-db-instances --db-instance-identifier "$DB" --query 'DBInstances[0].DBInstanceStatus' --output text; }
-endpoint_id() {
+# Secrets Manager endpoints of this project, by service and the project tag (not the Name tag: one made by hand
+# during setup has no Name, and missing it here means aws:up tries to create a second one and aws:down never
+# deletes it). `endpoint_ids` lists all of them, `endpoint_id` the first or "None".
+endpoint_ids() {
   aws ec2 describe-vpc-endpoints \
-    --filters "Name=tag:Name,Values=$ENDPOINT_NAME" "Name=vpc-endpoint-state,Values=pending,available,pendingAcceptance" \
-    --query 'VpcEndpoints[0].VpcEndpointId' --output text
+    --filters "Name=service-name,Values=$SERVICE" "Name=tag:project,Values=roomfit" "Name=vpc-endpoint-state,Values=${1:-pending,available,pendingAcceptance}" \
+    --query 'VpcEndpoints[].VpcEndpointId' --output text
+}
+endpoint_id() {
+  local ids; ids=$(endpoint_ids "$@")
+  [[ -n "$ids" ]] && echo "${ids%%[[:space:]]*}" || echo None
 }
 
 up() {
@@ -45,9 +52,7 @@ up() {
   # a new one with private DNS would be refused.
   local deleting
   for _ in $(seq 1 30); do
-    deleting=$(aws ec2 describe-vpc-endpoints \
-      --filters "Name=tag:Name,Values=$ENDPOINT_NAME" "Name=vpc-endpoint-state,Values=deleting" \
-      --query 'VpcEndpoints[0].VpcEndpointId' --output text)
+    deleting=$(endpoint_id deleting)
     [[ "$deleting" == "None" ]] && break
     [[ "${waited:-}" ]] || { echo "Secrets Manager endpoint: the old one is still being deleted, waiting..."; waited=1; }
     sleep 10
@@ -98,10 +103,11 @@ enable_job_trigger() {
 }
 
 down() {
-  local id; id=$(endpoint_id)
-  if [[ "$id" != "None" ]]; then
-    aws ec2 delete-vpc-endpoints --vpc-endpoint-ids "$id" >/dev/null
-    echo "Secrets Manager endpoint: deleting ($id)"
+  local ids; ids=$(endpoint_ids)
+  if [[ -n "$ids" ]]; then
+    # shellcheck disable=SC2086 # one argument per endpoint ID
+    aws ec2 delete-vpc-endpoints --vpc-endpoint-ids $ids >/dev/null
+    echo "Secrets Manager endpoint: deleting ($ids)"
   else
     echo "Secrets Manager endpoint: none"
   fi
