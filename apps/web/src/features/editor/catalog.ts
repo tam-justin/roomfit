@@ -24,6 +24,7 @@ export const SIZE_SOURCE_LABEL: Record<SizeSource, string> = {
   standard: "Standard size",
   inferred: "Estimated",
   user: "Set by you",
+  product: "From the product page",
 };
 
 /** Smallest id of the form `${prefix}-${n}` not already in use. Pure. */

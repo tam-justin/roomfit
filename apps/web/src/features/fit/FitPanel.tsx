@@ -16,6 +16,11 @@ export interface FitDraft {
   width: string;
   depth: string;
   height: string;
+  /**
+   * The size fields as a product link filled them, and the exact size in metres behind them: while the fields still
+   * match, the request uses the exact size (the fields are rounded for display) and it counts as the product's.
+   */
+  product?: { width: string; depth: string; height: string; size: readonly [number, number, number] };
 }
 
 export const EMPTY_FIT_DRAFT: FitDraft = { name: "", width: "", depth: "", height: "" };
@@ -23,6 +28,12 @@ export const EMPTY_FIT_DRAFT: FitDraft = { name: "", width: "", depth: "", heigh
 /** Fill the form from a known size in metres, formatted in the user's units. */
 export function draftFromSize(size: readonly [number, number, number], units: Units, name = ""): FitDraft {
   return { name, width: formatLength(size[0], units), depth: formatLength(size[1], units), height: formatLength(size[2], units) };
+}
+
+/** A draft filled from a product page: like `draftFromSize`, remembering the size so a placed item is labelled as the product's. */
+export function draftFromProduct(size: readonly [number, number, number], units: Units, name = ""): FitDraft {
+  const d = draftFromSize(size, units, name);
+  return { ...d, product: { width: d.width, depth: d.depth, height: d.height, size: [size[0], size[1], size[2]] } };
 }
 
 const FIELDS = [
@@ -45,7 +56,11 @@ export function parseFitDraft(draft: FitDraft, units: Units): { request: FitRequ
     else size[f.key] = m;
   }
   if (Object.keys(errors).length) return { errors };
-  return { request: { name: draft.name.trim() || "New item", width: size.width, depth: size.depth, height: size.height } };
+  const p = draft.product;
+  const fromProduct = p !== undefined && FIELDS.every((f) => draft[f.key].trim() === p[f.key].trim());
+  const name = draft.name.trim() || "New item";
+  if (fromProduct) return { request: { name, width: p.size[0], depth: p.size[1], height: p.size[2], fromProduct } };
+  return { request: { name, width: size.width, depth: size.depth, height: size.height } };
 }
 
 export interface FitPanelProps {

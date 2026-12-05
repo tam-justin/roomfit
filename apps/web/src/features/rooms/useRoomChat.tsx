@@ -175,11 +175,11 @@ export function useRoomChat({ roomId, units, handle, getVersion, onApplied, onPr
   };
 
 
-  const placeCandidate = (c: ChatCandidate, name: string, bubbleId: string) => {
+  const placeCandidate = (c: ChatCandidate, name: string, bubbleId: string, fromProduct: boolean) => {
     const h = handle.current;
     if (!h) return;
     const room = h.room();
-    const item = itemForSpot(room, { name, width: c.size[0], depth: c.size[1], height: c.size[2] }, {
+    const item = itemForSpot(room, { name, width: c.size[0], depth: c.size[1], height: c.size[2], fromProduct }, {
       center: c.center,
       angle: c.angle,
       size: c.size,
@@ -323,7 +323,7 @@ export function useRoomChat({ roomId, units, handle, getVersion, onApplied, onPr
     });
 
   /** Ghosts on the plan and in 3D for a fit answer's spots, with "Place here" for the best three. */
-  const showSpots = (id: string, candidates: ChatCandidate[], name: string) => {
+  const showSpots = (id: string, candidates: ChatCandidate[], name: string, fromProduct = false) => {
     const spots = candidates.slice(0, 3);
     onCandidates(candidates.map((c, i) => ({ center: c.center, angle: c.angle, size: c.size, label: String(i + 1) })));
     if (!spots.length) return;
@@ -331,7 +331,7 @@ export function useRoomChat({ roomId, units, handle, getVersion, onApplied, onPr
       actions: (
         <>
           {spots.map((c, i) => (
-            <Button key={i} size="sm" className="h-7" onClick={() => placeCandidate(c, name, id)}>
+            <Button key={i} size="sm" className="h-7" onClick={() => placeCandidate(c, name, id, fromProduct)}>
               Place here{spots.length > 1 ? ` (${i + 1})` : ""}
             </Button>
           ))}
@@ -384,7 +384,7 @@ export function useRoomChat({ roomId, units, handle, getVersion, onApplied, onPr
       const summary = n ? `It fits in ${n} spot${n === 1 ? "" : "s"}, best first (dashed on the plan).` : `It doesn't fit: ${why}.`;
       const unsure = fit.uncertain ? ` ${fit.uncertain.replace(/\.$/, "")}.` : "";
       patch(id, { text: `${found}\n${summary}${unsure}` });
-      showSpots(id, fit.spots, result.name.slice(0, 60));
+      showSpots(id, fit.spots, result.name.slice(0, 60), result.via === "page");
     } catch (e) {
       const reason = e instanceof Error ? e.message : "Couldn't check where it fits.";
       patch(id, { text: `${found}\n${reason}`, actions: fallbackActions(url, reason, false) });
