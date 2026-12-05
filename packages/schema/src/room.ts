@@ -79,7 +79,7 @@ export const Window = z.object({
 });
 export type Window = z.infer<typeof Window>;
 
-export const SizeSource = z.enum(["measured", "standard", "inferred", "user"]);
+export const SizeSource = z.enum(["measured", "standard", "inferred", "user", "product"]);
 export type SizeSource = z.infer<typeof SizeSource>;
 
 export const ITEM_TYPES = [

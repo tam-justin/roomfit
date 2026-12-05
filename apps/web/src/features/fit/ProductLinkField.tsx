@@ -7,7 +7,7 @@ import { api, ApiRequestError } from "../../data/api";
 import type { LookupStep, ProductResult } from "../../data/types";
 import { formatLength, formatSize, type Units } from "../../lib/units";
 import { cn } from "../../lib/utils";
-import { draftFromSize, type FitDraft } from "./FitPanel";
+import { draftFromProduct, draftFromSize, type FitDraft } from "./FitPanel";
 import { lookupStepText, pollLookup, productSource } from "./productLookup";
 
 type Source = "link" | "paste";
@@ -283,7 +283,10 @@ export function ProductLinkField({
               variant="primary"
               className="h-7"
               onClick={() => {
-                fill(draftFromSize(state.product.size, units, state.product.name.slice(0, 60)));
+                // Only a size read off the shop's own page is labelled as the product page's; a search result or pasted
+                // text is the user's call to accept, so it counts as theirs.
+                const name = state.product.name.slice(0, 60);
+                fill(state.product.via === "page" ? draftFromProduct(state.product.size, units, name) : draftFromSize(state.product.size, units, name));
                 setState({ kind: "idle" });
               }}
             >

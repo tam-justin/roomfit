@@ -215,6 +215,8 @@ describe("scan workflow with the stub worker", () => {
     const b = await room(t, u, roomId);
     expect(b.scan.attempt.error).toMatchObject({ code: "invalid_video", step: "frames" });
     expect((await sql(`SELECT count FROM scan_quota s JOIN users u ON u.id = s.user_id WHERE u.email = $1`, [`scan${n}@test.local`])).rows[0].count).toBe(0);
+    // The user's mistake, not a fault: no alert for a person.
+    expect(t.alerts.sent.map((a) => a.code)).not.toContain("invalid_video");
   });
 
   it("refuses a missing upload and a replaced upload", async () => {

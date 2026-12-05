@@ -10,6 +10,8 @@ export interface FitRequest extends FitSpec {
   name: string;
   /** "Start from an empty room": ignore the furniture already placed. */
   ignoreItems?: boolean;
+  /** The size was read from a product page (and not changed since), so the placed item says so. */
+  fromProduct?: boolean;
 }
 
 export type FitSearch =
@@ -92,7 +94,7 @@ export function itemForSpot(room: Room, req: FitRequest, spot: Spot): Item {
     name: req.name.trim().slice(0, 60) || ITEM_CATALOG[type].label,
     angle: spot.angle,
     size: [spot.size[0], spot.size[1], spot.size[2]],
-    size_source: "user",
+    size_source: req.fromProduct ? "product" : "user",
     back_wall_id: backWall?.id ?? null,
   };
 }

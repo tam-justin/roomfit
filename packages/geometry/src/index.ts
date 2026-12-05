@@ -54,6 +54,7 @@ export {
 export {
   COPY_OFFSET,
   copyCenter,
+  freeCenter,
   HEADBOARD_GAP,
   isBedHeadboardPair,
   isHeadboardOf,

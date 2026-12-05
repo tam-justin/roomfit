@@ -13,6 +13,12 @@ import { attemptFailureKey, roomPrefix } from "../keys.js";
 import { storeThumbnail } from "../thumbnail.js";
 
 /**
+ * Scan failures the user caused, not the system: refunded, no alert, and on AWS the execution ends in the `Rejected`
+ * Succeed state (serverless.yml) so the scan-failed alarm only counts real faults. Keep the two lists equal.
+ */
+export const USER_CAUSED_FAILURES: ReadonlySet<string> = new Set(["invalid_video"]);
+
+/**
  * Scan workflow steps, Lambda-shaped. The local runner and Step Functions call these same functions.
  * Thrown errors are transient (retried 2/8/32 s; save with its own ≤ 5 min policy); terminal outcomes are
  * returned as `{ next: "fail", error }`. Inputs/outputs carry only IDs, statuses and storage keys.
@@ -144,8 +150,10 @@ export function makeScanSteps(deps: Deps): WorkflowSteps {
     await storage
       .put(attemptFailureKey(s.roomId, s.attemptId), JSON.stringify({ attemptId: s.attemptId, error: err, at: new Date().toISOString() }), "application/json")
       .catch(() => {});
-    const out = await repo.failAttempt({ attemptId: s.attemptId, error: err, refund: err.code === "invalid_video" });
-    if (out.kind === "failed") {
+    const userCaused = USER_CAUSED_FAILURES.has(err.code);
+    const out = await repo.failAttempt({ attemptId: s.attemptId, error: err, refund: userCaused });
+    // The user's own mistake (a video we can't use) needs no person: the user is told and gets the scan back.
+    if (out.kind === "failed" && !userCaused) {
       await deps.alerts.notify({
         subject: "Roomfit scan failed",
         message: `Attempt ${s.attemptId} failed at step ${err.step ?? "?"}: ${err.code}`,

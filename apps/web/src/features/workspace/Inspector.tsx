@@ -234,7 +234,7 @@ function ItemPanel({
           <h3 id={`${nameId}-size`} className="text-sm font-semibold">
             Size
           </h3>
-          <Badge tone={item.size_source === "measured" || item.size_source === "user" ? "primary" : "neutral"}>
+          <Badge tone={item.size_source === "measured" || item.size_source === "user" || item.size_source === "product" ? "primary" : "neutral"}>
             {SIZE_SOURCE_LABEL[item.size_source]}
           </Badge>
         </div>

@@ -139,12 +139,16 @@ deploy-time configuration, not app-code changes:
 
 | Variable | Value at deploy |
 | --- | --- |
-| `VITE_API_URL` | The API Gateway stage URL (e.g. `https://{api-id}.execute-api.us-east-1.amazonaws.com/prod`). The site's own origin goes in the API's `WEB_ORIGIN` (CORS allowlist). |
+| `VITE_API_URL` | The API's custom domain, `https://roomfit-api.tamjustin.me` (through Cloudflare). The `execute-api` stage URL is switched off (`disableDefaultEndpoint` in `serverless.yml`), so create the custom domain and its mapping before the first checks against the API. The site's own origin goes in the API's `WEB_ORIGIN` (CORS allowlist). |
 | `VITE_AUTH` | `cognito` (local dev uses the dev-login form). |
 | `VITE_COGNITO_DOMAIN` | The Cognito hosted UI domain (`https://{prefix}.auth.us-east-1.amazoncognito.com`). |
 | `VITE_COGNITO_CLIENT_ID` | The user pool app client ID (public client, no secret, authorization-code flow with PKCE). |
 | `VITE_COGNITO_REDIRECT_URI` | The site's sign-in callback URL, registered on the app client (also the sign-out URL). |
 | `VITE_TURNSTILE_SITE_KEY` | The real Turnstile site key for the site hostname (pairs with `TURNSTILE_SECRET`). |
+
+Deploy order: when a change touches the shared room format (`packages/schema`, e.g. a new `size_source` value such as
+`product`), run `serverless deploy` before `npm run deploy:web`. The API validates every saved layout against its own
+copy of the schema, so a new site talking to the old API gets a 400 on saving any layout that uses the new value.
 
 Cognito ID-token rule: the web sends `Authorization: Bearer <id_token>` (never the access token) to every
 authenticated route; API Gateway's Cognito authorizer validates it and passes its claims, and the API rejects any

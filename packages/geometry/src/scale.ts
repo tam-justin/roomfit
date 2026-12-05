@@ -129,7 +129,7 @@ function scaleRoom(base: Room, f: number, reference: ScaleCorrection["reference"
   const windows = base.windows.map((w) => opening(w, originals.windows));
   const items = base.items.map((it) => {
     if (it.origin !== "scan") return it;
-    const scaleSize = it.size_source !== "user" && it.size_source !== "standard";
+    const scaleSize = it.size_source !== "user" && it.size_source !== "product" && it.size_source !== "standard";
     originals.items[it.id] = scaleSize ? { center: [...it.center], size: [...it.size] } : { center: [...it.center] };
     return {
       ...it,

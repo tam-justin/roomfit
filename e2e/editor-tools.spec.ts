@@ -1,4 +1,6 @@
 import type { APIRequestContext, Page } from "@playwright/test";
+import { freeCenter, itemProblems } from "@roomfit/geometry";
+import type { Item, Room } from "@roomfit/schema";
 import { apiGet, apiOk, devLogin, expect, itemShape, openAssistant, openRoom, scannedRoom, sendChat, signIn, test, type Detail, type Layout } from "./helpers";
 
 /** The editor's P1/P2 features (keyboard, inspector actions, catalog, units, size correction, openings, checks, view toggles, limits) and its failure paths. */
@@ -6,6 +8,8 @@ import { apiGet, apiOk, devLogin, expect, itemShape, openAssistant, openRoom, sc
 const NAME = "E2E tools room";
 const IN = 0.0254;
 
+/** The API sends the whole room; the e2e `Layout` type only names the fields most tests read. */
+const asRoom = (layout: Layout) => layout as unknown as Room;
 const itemNamed = (layout: Layout, name: string) => layout.items.find((i) => i.name === name)!;
 const latest = (request: APIRequestContext, token: string, roomId: string) => apiGet<Detail>(request, token, `/rooms/${roomId}`);
 const inspector = (page: Page) => page.getByRole("complementary", { name: "Inspector" });
@@ -98,9 +102,12 @@ test.describe("E2: keyboard editing (as the shortcut sheet lists it)", () => {
     await expect(page.getByTestId("item")).toHaveCount(layout.items.length + 1);
     const copy = plan(page).locator('[data-testid="item"][data-selected="true"]');
     await expect(copy).toHaveAttribute("aria-label", /^Nightstand 3,/);
-    // The live checks run deferred: wait for them (the copy, 30 cm off, overlaps its original), then look.
-    await expect(copy).toHaveAttribute("aria-label", /overlaps Nightstand 1/);
-    await expect(copy).not.toHaveAttribute("aria-label", /goes through a wall|outside the room|sticks out/);
+    // The live checks run deferred and a clean copy shows nothing to wait for, so check what was saved instead:
+    // inside the room and off its original (and everything else).
+    await save(page);
+    const saved = asRoom((await latest(request, r.token, r.roomId)).layout!);
+    const placed = saved.items.find((i) => i.name === "Nightstand 3")!;
+    expect(itemProblems(saved, placed).filter((p) => p.level === "bad")).toEqual([]);
   });
 
   test("Esc clears the selection, and the arrows then move nothing", async ({ page, request }) => {
@@ -150,23 +157,25 @@ test.describe("E2: keyboard editing (as the shortcut sheet lists it)", () => {
 });
 
 test.describe("E4: duplicate and delete from the inspector", () => {
-  test("Duplicate adds a copy 30 cm away and selects it; Delete removes it; both are saved", async ({ page, request }) => {
+  test("Duplicate adds a copy beside the original, on no other furniture, and selects it; Delete removes it; both are saved", async ({ page, request }) => {
     const { token, roomId, detail } = await editorRoom(page, request, "e4");
     const n = detail.layout!.items.length;
     await page.getByRole("list", { name: "Furniture" }).getByRole("button", { name: /^Desk \d/ }).click();
     await inspector(page).getByRole("button", { name: "Duplicate" }).click();
     await expect(page.getByTestId("item")).toHaveCount(n + 1);
-    // The copy has a name of its own, so its checks tell the two apart.
+    // The copy has a name of its own, so checks can tell the two apart. Where it went is checked on the saved layout
+    // below (the live checks run deferred, and a clean copy shows nothing to wait for).
     await expect(inspector(page).getByRole("heading", { name: "Desk 2", exact: true })).toBeVisible();
-    await expect(inspector(page).getByRole("list", { name: "Problems" })).toContainText("the desk");
     await save(page);
     let after = (await latest(request, token, roomId)).layout!;
     const orig = after.items.find((i) => i.name === "Desk")!;
     const copy = after.items.find((i) => i.name === "Desk 2")!;
     expect(after.items.filter((i) => /^Desk( \d+)?$/.test(i.name))).toHaveLength(2);
-    // 30 cm along both axes; the desk backs onto the y = 0 wall, so the copy goes +y instead of through it.
-    expect(copy!.center[0] - orig!.center[0]).toBeCloseTo(0.3, 4);
-    expect(copy!.center[1] - orig!.center[1]).toBeCloseTo(0.3, 4);
+    // Beside the original, on no other furniture: no further than touching it on its long side, plus one 10 cm
+    // search step. (This small room has no desk-sized spot clear of the door whose swing is unknown, so a "may block
+    // the door" warning is the best there is.)
+    expect(Math.hypot(copy.center[0] - orig.center[0], copy.center[1] - orig.center[1])).toBeLessThanOrEqual(orig.size[0] + 0.1 + 1e-6);
+    expect(itemProblems(asRoom(after), copy as Item).filter((p) => p.level === "bad")).toEqual([]);
 
     await inspector(page).getByRole("button", { name: "Delete" }).click();
     await expect(page.getByTestId("item")).toHaveCount(n);
@@ -194,7 +203,7 @@ test.describe("E5: adding from the catalog", () => {
     ["Other", "other", [0.6, 0.6, 0.6]],
   ];
 
-  test("every type is added at the room's centre with its default size, and saved as yours", async ({ page, request }) => {
+  test("every type is added at the clear spot nearest the room's centre with its default size, and saved as yours", async ({ page, request }) => {
     const { token, roomId, detail } = await editorRoom(page, request, "e5");
     const n = detail.layout!.items.length;
     for (const [label] of CATALOG) {
@@ -207,9 +216,15 @@ test.describe("E5: adding from the catalog", () => {
     const after = (await latest(request, token, roomId)).layout!;
     const added = after.items.filter((i) => !detail.layout!.items.some((o) => o.id === i.id));
     expect(added.map((i) => [i.name, i.type, i.size])).toEqual(CATALOG);
+    // Each item went to the clear spot nearest the centre given what was in the room when it was added, or to the
+    // centre when nothing clear was big enough (the bed, once the room fills up).
+    const placed = [...asRoom(detail.layout!).items];
     for (const it of added) {
-      expect(it.center).toEqual([1.8, 1.6]);
+      // The spot Add item looks for, from the centre, against the room as it was then.
+      const expected = freeCenter({ ...asRoom(after), items: [...placed] }, { ...(it as Item), center: [1.8, 1.6] }) ?? [1.8, 1.6];
+      expect(it.center, it.name).toEqual(expected);
       expect(it.origin).toBe("user");
+      placed.push(it as Item);
     }
   });
 });

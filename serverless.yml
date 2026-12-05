@@ -20,6 +20,8 @@ params:
   local:
     # Never used offline (no IAM, no deploy); only here so the shared settings resolve without AWS calls.
     labRoleArn: arn:aws:iam::000000000000:role/LabRole
+    # Only the CloudWatch dashboard reads it; local never deploys, so no AWS lookup here.
+    scanStateMachineArn: arn:aws:states:us-east-1:000000000000:stateMachine:roomfit-scan
     runtime: local
     databaseUrl: ${env:DATABASE_URL, 'postgres://roomfit:roomfit@localhost:5433/roomfit'}
     migrateDatabaseUrl: ${env:DATABASE_URL, 'postgres://roomfit:roomfit@localhost:5433/roomfit'}
@@ -61,6 +63,7 @@ params:
     lambdaSecurityGroup: ""
   prod:
     labRoleArn: arn:aws:iam::${aws:accountId}:role/LabRole
+    scanStateMachineArn: arn:aws:states:us-east-1:${aws:accountId}:stateMachine:roomfit-scan
     runtime: aws
     # Password sign-in over verified TLS (packages/adapters/src/db/connection.ts). The URL holds no password: the app
     # reads it at cold start from the Secrets Manager secret named by `secret=` (JSON with a `password` key), through
@@ -179,6 +182,8 @@ provider:
     project: roomfit
   apiGateway:
     shouldStartNameWithService: true
+    # Only https://roomfit-api.tamjustin.me (through Cloudflare) answers; the execute-api address is switched off.
+    disableDefaultEndpoint: true
   environment:
     RUNTIME: ${param:runtime}
     # Outside the VPC by default; inside-VPC functions override both with `dbEnv`.
@@ -564,7 +569,16 @@ stepFunctions:
             ResultPath: null
             Retry:
               - { ErrorEquals: [States.ALL], IntervalSeconds: 2, BackoffRate: 2, MaxAttempts: 7, MaxDelaySeconds: 300 }
-            Next: Failed
+            Next: WhoseFailure
+          # A failure the user caused (USER_CAUSED_FAILURES in apps/api/src/handlers/scanSteps.ts; keep the lists equal)
+          # ends in Rejected, so ExecutionsFailed and the scan-failed alarm count only real faults.
+          WhoseFailure:
+            Type: Choice
+            Choices:
+              - { Variable: $.error.code, StringEquals: invalid_video, Next: Rejected }
+            Default: Failed
+          Rejected:
+            Type: Succeed
           Failed:
             Type: Fail
             Error: ScanFailed
@@ -680,3 +694,782 @@ resources:
         QueueName: roomfit-jobs-failed
         MessageRetentionPeriod: 86400
         Tags: [{ Key: project, Value: roomfit }]
+
+    # ---------------------------------------------------------------------------------------------------------------
+    # Monitoring (step 11 of plans/6-deploy-runbook.md). No SNS in the lab: an alarm in ALARM state is the signal.
+    # Every app failure that needs a person logs a JSON line with kind "alert" (packages/adapters/src/alerts.ts);
+    # these filters count those lines into RoomFit/AlertCount.
+    AlertFilterHealth:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: { Ref: HealthLogGroup }
+        FilterPattern: '{ $.kind = "alert" }'
+        MetricTransformations:
+          - { MetricNamespace: RoomFit, MetricName: AlertCount, MetricValue: "1" }
+    AlertFilterCreateRoom:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: { Ref: CreateRoomLogGroup }
+        FilterPattern: '{ $.kind = "alert" }'
+        MetricTransformations:
+          - { MetricNamespace: RoomFit, MetricName: AlertCount, MetricValue: "1" }
+    AlertFilterStartScan:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: { Ref: StartScanLogGroup }
+        FilterPattern: '{ $.kind = "alert" }'
+        MetricTransformations:
+          - { MetricNamespace: RoomFit, MetricName: AlertCount, MetricValue: "1" }
+    AlertFilterRooms:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: { Ref: RoomsLogGroup }
+        FilterPattern: '{ $.kind = "alert" }'
+        MetricTransformations:
+          - { MetricNamespace: RoomFit, MetricName: AlertCount, MetricValue: "1" }
+    AlertFilterChat:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: { Ref: ChatLogGroup }
+        FilterPattern: '{ $.kind = "alert" }'
+        MetricTransformations:
+          - { MetricNamespace: RoomFit, MetricName: AlertCount, MetricValue: "1" }
+    AlertFilterProduct:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: { Ref: ProductLogGroup }
+        FilterPattern: '{ $.kind = "alert" }'
+        MetricTransformations:
+          - { MetricNamespace: RoomFit, MetricName: AlertCount, MetricValue: "1" }
+    AlertFilterAdminFailures:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: { Ref: AdminFailuresLogGroup }
+        FilterPattern: '{ $.kind = "alert" }'
+        MetricTransformations:
+          - { MetricNamespace: RoomFit, MetricName: AlertCount, MetricValue: "1" }
+    AlertFilterDb:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: { Ref: DbLogGroup }
+        FilterPattern: '{ $.kind = "alert" }'
+        MetricTransformations:
+          - { MetricNamespace: RoomFit, MetricName: AlertCount, MetricValue: "1" }
+    # No alert filter on dbProbe: while the setup is paused (aws:down: RDS stopped, Secrets Manager endpoint gone) the
+    # scheduled jobs still ping it every 5 minutes and its cold starts log the secret alert by design, which would keep
+    # the alert alarm on. A real database problem still alerts through the db function and the callers.
+    AlertFilterScanStart:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: { Ref: ScanStartLogGroup }
+        FilterPattern: '{ $.kind = "alert" }'
+        MetricTransformations:
+          - { MetricNamespace: RoomFit, MetricName: AlertCount, MetricValue: "1" }
+    AlertFilterScanCheck:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: { Ref: ScanCheckLogGroup }
+        FilterPattern: '{ $.kind = "alert" }'
+        MetricTransformations:
+          - { MetricNamespace: RoomFit, MetricName: AlertCount, MetricValue: "1" }
+    AlertFilterScanCancel:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: { Ref: ScanCancelLogGroup }
+        FilterPattern: '{ $.kind = "alert" }'
+        MetricTransformations:
+          - { MetricNamespace: RoomFit, MetricName: AlertCount, MetricValue: "1" }
+    AlertFilterScanSave:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: { Ref: ScanSaveLogGroup }
+        FilterPattern: '{ $.kind = "alert" }'
+        MetricTransformations:
+          - { MetricNamespace: RoomFit, MetricName: AlertCount, MetricValue: "1" }
+    AlertFilterScanFail:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: { Ref: ScanFailLogGroup }
+        FilterPattern: '{ $.kind = "alert" }'
+        MetricTransformations:
+          - { MetricNamespace: RoomFit, MetricName: AlertCount, MetricValue: "1" }
+    AlertFilterReconcile:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: { Ref: ReconcileLogGroup }
+        FilterPattern: '{ $.kind = "alert" }'
+        MetricTransformations:
+          - { MetricNamespace: RoomFit, MetricName: AlertCount, MetricValue: "1" }
+    AlertFilterSweepReservations:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: { Ref: SweepReservationsLogGroup }
+        FilterPattern: '{ $.kind = "alert" }'
+        MetricTransformations:
+          - { MetricNamespace: RoomFit, MetricName: AlertCount, MetricValue: "1" }
+    AlertFilterJobWorker:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: { Ref: JobWorkerLogGroup }
+        FilterPattern: '{ $.kind = "alert" }'
+        MetricTransformations:
+          - { MetricNamespace: RoomFit, MetricName: AlertCount, MetricValue: "1" }
+    AlertFilterMigrate:
+      Type: AWS::Logs::MetricFilter
+      Properties:
+        LogGroupName: { Ref: MigrateLogGroup }
+        FilterPattern: '{ $.kind = "alert" }'
+        MetricTransformations:
+          - { MetricNamespace: RoomFit, MetricName: AlertCount, MetricValue: "1" }
+    AlarmScanFailed:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${sls:stage}-scan-failed
+        AlarmDescription: "A scan attempt ended in a failed Step Functions execution."
+        Namespace: AWS/States
+        MetricName: ExecutionsFailed
+        Dimensions: [{ Name: StateMachineArn, Value: { Ref: ScanStateMachine } }]
+        Statistic: Sum
+        Period: 300
+        EvaluationPeriods: 1
+        Threshold: 1
+        ComparisonOperator: GreaterThanOrEqualToThreshold
+        TreatMissingData: notBreaching
+        Tags: [{ Key: project, Value: roomfit }]
+    AlarmAlertLine:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${sls:stage}-alert-logged
+        AlarmDescription: "Some function logged an ALERT line (kind = alert). Run the saved query RoomFit/Alerts."
+        Namespace: RoomFit
+        MetricName: AlertCount
+        Statistic: Sum
+        Period: 300
+        EvaluationPeriods: 1
+        Threshold: 1
+        ComparisonOperator: GreaterThanOrEqualToThreshold
+        TreatMissingData: notBreaching
+        Tags: [{ Key: project, Value: roomfit }]
+    AlarmApi5xx:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${sls:stage}-api-5xx-rate
+        AlarmDescription: "More than 5% of API requests failed with a 5XX error over 5 minutes (only counted once there are 10+ requests)."
+        EvaluationPeriods: 1
+        Threshold: 5
+        ComparisonOperator: GreaterThanThreshold
+        Metrics:
+          - { Id: errors, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/ApiGateway, MetricName: 5XXError, Dimensions: [{ Name: ApiName, Value: "${self:service}-${sls:stage}" }] }, Period: 300, Stat: Sum } }
+          - { Id: requests, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/ApiGateway, MetricName: Count, Dimensions: [{ Name: ApiName, Value: "${self:service}-${sls:stage}" }] }, Period: 300, Stat: Sum } }
+          - { Id: rate, Label: 5XX percent, ReturnData: true, Expression: "IF(requests >= 10, 100 * errors / requests, 0)" }
+        TreatMissingData: notBreaching
+        Tags: [{ Key: project, Value: roomfit }]
+    AlarmLambdaErrorsApi:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${sls:stage}-lambda-errors-api
+        AlarmDescription: "More than 5 errors in 5 minutes across the API functions. The dashboard's Lambda errors chart shows which one."
+        EvaluationPeriods: 1
+        Threshold: 5
+        ComparisonOperator: GreaterThanThreshold
+        Metrics:
+          - { Id: m0, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: "${self:service}-${sls:stage}-health" }] }, Period: 300, Stat: Sum } }
+          - { Id: m1, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: "${self:service}-${sls:stage}-createRoom" }] }, Period: 300, Stat: Sum } }
+          - { Id: m2, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: "${self:service}-${sls:stage}-startScan" }] }, Period: 300, Stat: Sum } }
+          - { Id: m3, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: "${self:service}-${sls:stage}-rooms" }] }, Period: 300, Stat: Sum } }
+          - { Id: m4, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: "${self:service}-${sls:stage}-chat" }] }, Period: 300, Stat: Sum } }
+          - { Id: m5, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: "${self:service}-${sls:stage}-product" }] }, Period: 300, Stat: Sum } }
+          - { Id: m6, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: "${self:service}-${sls:stage}-adminFailures" }] }, Period: 300, Stat: Sum } }
+          - { Id: m7, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: "${self:service}-${sls:stage}-db" }] }, Period: 300, Stat: Sum } }
+          - { Id: total, Label: Errors, ReturnData: true, Expression: "SUM([m0,m1,m2,m3,m4,m5,m6,m7])" }
+        TreatMissingData: notBreaching
+        Tags: [{ Key: project, Value: roomfit }]
+    AlarmLambdaErrorsWorkers:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${sls:stage}-lambda-errors-workers
+        AlarmDescription: "More than 5 errors in 5 minutes across the scan, schedule and job functions (dbProbe left out: it fails by design while RDS is stopped)."
+        EvaluationPeriods: 1
+        Threshold: 5
+        ComparisonOperator: GreaterThanThreshold
+        Metrics:
+          - { Id: m0, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: "${self:service}-${sls:stage}-scanStart" }] }, Period: 300, Stat: Sum } }
+          - { Id: m1, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: "${self:service}-${sls:stage}-scanCheck" }] }, Period: 300, Stat: Sum } }
+          - { Id: m2, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: "${self:service}-${sls:stage}-scanCancel" }] }, Period: 300, Stat: Sum } }
+          - { Id: m3, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: "${self:service}-${sls:stage}-scanSave" }] }, Period: 300, Stat: Sum } }
+          - { Id: m4, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: "${self:service}-${sls:stage}-scanFail" }] }, Period: 300, Stat: Sum } }
+          - { Id: m5, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: "${self:service}-${sls:stage}-reconcile" }] }, Period: 300, Stat: Sum } }
+          - { Id: m6, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: "${self:service}-${sls:stage}-sweepReservations" }] }, Period: 300, Stat: Sum } }
+          - { Id: m7, ReturnData: false, MetricStat: { Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: "${self:service}-${sls:stage}-jobWorker" }] }, Period: 300, Stat: Sum } }
+          - { Id: total, Label: Errors, ReturnData: true, Expression: "SUM([m0,m1,m2,m3,m4,m5,m6,m7])" }
+        TreatMissingData: notBreaching
+        Tags: [{ Key: project, Value: roomfit }]
+    AlarmDbConnections:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${sls:stage}-db-connections
+        AlarmDescription: "More than 40 open database connections (db.t4g.micro allows about 80)."
+        Namespace: AWS/RDS
+        MetricName: DatabaseConnections
+        Dimensions: [{ Name: DBInstanceIdentifier, Value: roomfit }]
+        Statistic: Maximum
+        Period: 300
+        EvaluationPeriods: 1
+        Threshold: 40
+        ComparisonOperator: GreaterThanThreshold
+        TreatMissingData: notBreaching
+        Tags: [{ Key: project, Value: roomfit }]
+    AlarmDbCpu:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${sls:stage}-db-cpu
+        AlarmDescription: "Database CPU above 80% for 10 minutes: the single small database is close to its limit."
+        Namespace: AWS/RDS
+        MetricName: CPUUtilization
+        Dimensions: [{ Name: DBInstanceIdentifier, Value: roomfit }]
+        Statistic: Average
+        Period: 300
+        EvaluationPeriods: 2
+        Threshold: 80
+        ComparisonOperator: GreaterThanThreshold
+        TreatMissingData: notBreaching
+        Tags: [{ Key: project, Value: roomfit }]
+    AlarmFailedJobs:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${sls:stage}-failed-jobs
+        AlarmDescription: "A chat or product job landed in roomfit-jobs-failed."
+        Namespace: AWS/SQS
+        MetricName: ApproximateNumberOfMessagesVisible
+        Dimensions: [{ Name: QueueName, Value: { "Fn::GetAtt": [JobsFailedQueue, QueueName] } }]
+        Statistic: Maximum
+        Period: 300
+        EvaluationPeriods: 1
+        Threshold: 1
+        ComparisonOperator: GreaterThanOrEqualToThreshold
+        TreatMissingData: notBreaching
+        Tags: [{ Key: project, Value: roomfit }]
+    AlarmJobsWaiting:
+      Type: AWS::CloudWatch::Alarm
+      Properties:
+        AlarmName: ${self:service}-${sls:stage}-jobs-waiting
+        AlarmDescription: "The oldest job in roomfit-jobs has waited more than 60 seconds (jobWorker stuck or at its limit of 5)."
+        Namespace: AWS/SQS
+        MetricName: ApproximateAgeOfOldestMessage
+        Dimensions: [{ Name: QueueName, Value: { "Fn::GetAtt": [JobsQueue, QueueName] } }]
+        Statistic: Maximum
+        Period: 300
+        EvaluationPeriods: 1
+        Threshold: 60
+        ComparisonOperator: GreaterThanThreshold
+        TreatMissingData: notBreaching
+        Tags: [{ Key: project, Value: roomfit }]
+    QueryRoomHistory:
+      Type: AWS::Logs::QueryDefinition
+      Properties:
+        Name: RoomFit/Room history
+        LogGroupNames: [{ Ref: HealthLogGroup }, { Ref: CreateRoomLogGroup }, { Ref: StartScanLogGroup }, { Ref: RoomsLogGroup }, { Ref: ChatLogGroup }, { Ref: ProductLogGroup }, { Ref: AdminFailuresLogGroup }, { Ref: DbLogGroup }, { Ref: DbProbeLogGroup }, { Ref: ScanStartLogGroup }, { Ref: ScanCheckLogGroup }, { Ref: ScanCancelLogGroup }, { Ref: ScanSaveLogGroup }, { Ref: ScanFailLogGroup }, { Ref: ReconcileLogGroup }, { Ref: SweepReservationsLogGroup }, { Ref: JobWorkerLogGroup }, { Ref: MigrateLogGroup }]
+        QueryString: "fields @timestamp, @log, level, msg, route, status, code\n| filter roomId = \"PUT-ROOM-ID-HERE\"\n| sort @timestamp asc"
+    QuerySlowest:
+      Type: AWS::Logs::QueryDefinition
+      Properties:
+        Name: RoomFit/Slowest 20 requests
+        LogGroupNames: [{ Ref: HealthLogGroup }, { Ref: CreateRoomLogGroup }, { Ref: StartScanLogGroup }, { Ref: RoomsLogGroup }, { Ref: ChatLogGroup }, { Ref: ProductLogGroup }, { Ref: AdminFailuresLogGroup }, { Ref: DbLogGroup }, { Ref: DbProbeLogGroup }, { Ref: ScanStartLogGroup }, { Ref: ScanCheckLogGroup }, { Ref: ScanCancelLogGroup }, { Ref: ScanSaveLogGroup }, { Ref: ScanFailLogGroup }, { Ref: ReconcileLogGroup }, { Ref: SweepReservationsLogGroup }, { Ref: JobWorkerLogGroup }, { Ref: MigrateLogGroup }]
+        QueryString: "fields @timestamp, route, durationMs, status, userId\n| filter kind = \"request\"\n| sort durationMs desc\n| limit 20"
+    QueryErrorsByRoute:
+      Type: AWS::Logs::QueryDefinition
+      Properties:
+        Name: RoomFit/Errors by route
+        LogGroupNames: [{ Ref: HealthLogGroup }, { Ref: CreateRoomLogGroup }, { Ref: StartScanLogGroup }, { Ref: RoomsLogGroup }, { Ref: ChatLogGroup }, { Ref: ProductLogGroup }, { Ref: AdminFailuresLogGroup }, { Ref: DbLogGroup }, { Ref: DbProbeLogGroup }, { Ref: ScanStartLogGroup }, { Ref: ScanCheckLogGroup }, { Ref: ScanCancelLogGroup }, { Ref: ScanSaveLogGroup }, { Ref: ScanFailLogGroup }, { Ref: ReconcileLogGroup }, { Ref: SweepReservationsLogGroup }, { Ref: JobWorkerLogGroup }, { Ref: MigrateLogGroup }]
+        QueryString: "filter kind = \"request\" and outcome != \"ok\"\n| stats count(*) as errors by route, status\n| sort errors desc"
+    QueryAlerts:
+      Type: AWS::Logs::QueryDefinition
+      Properties:
+        Name: RoomFit/Alerts
+        LogGroupNames: [{ Ref: HealthLogGroup }, { Ref: CreateRoomLogGroup }, { Ref: StartScanLogGroup }, { Ref: RoomsLogGroup }, { Ref: ChatLogGroup }, { Ref: ProductLogGroup }, { Ref: AdminFailuresLogGroup }, { Ref: DbLogGroup }, { Ref: DbProbeLogGroup }, { Ref: ScanStartLogGroup }, { Ref: ScanCheckLogGroup }, { Ref: ScanCancelLogGroup }, { Ref: ScanSaveLogGroup }, { Ref: ScanFailLogGroup }, { Ref: ReconcileLogGroup }, { Ref: SweepReservationsLogGroup }, { Ref: JobWorkerLogGroup }, { Ref: MigrateLogGroup }]
+        QueryString: "fields @timestamp, @log, subject, message, roomId, attemptId, code\n| filter kind = \"alert\"\n| sort @timestamp desc"
+    QueryColdStarts:
+      Type: AWS::Logs::QueryDefinition
+      Properties:
+        Name: RoomFit/Cold starts
+        LogGroupNames: [{ Ref: HealthLogGroup }, { Ref: CreateRoomLogGroup }, { Ref: StartScanLogGroup }, { Ref: RoomsLogGroup }, { Ref: ChatLogGroup }, { Ref: ProductLogGroup }, { Ref: AdminFailuresLogGroup }, { Ref: DbLogGroup }, { Ref: DbProbeLogGroup }, { Ref: ScanStartLogGroup }, { Ref: ScanCheckLogGroup }, { Ref: ScanCancelLogGroup }, { Ref: ScanSaveLogGroup }, { Ref: ScanFailLogGroup }, { Ref: ReconcileLogGroup }, { Ref: SweepReservationsLogGroup }, { Ref: JobWorkerLogGroup }, { Ref: MigrateLogGroup }]
+        QueryString: "filter @type = \"REPORT\" and ispresent(@initDuration)\n| stats count(*) as coldStarts, avg(@initDuration) as avgInitMs, max(@initDuration) as maxInitMs by @log\n| sort coldStarts desc"
+    Dashboard:
+      Type: AWS::CloudWatch::Dashboard
+      Properties:
+        DashboardName: roomfit
+        DashboardBody: |
+          {
+           "widgets": [
+            {
+             "type": "text",
+             "x": 0,
+             "y": 0,
+             "width": 24,
+             "height": 2,
+             "properties": {
+              "markdown": "# RoomFit (prod)\nAPI, functions, scans, database and job queue. Alarms: CloudWatch \u2192 Alarms, filter `roomfit-prod`. Saved queries: Logs Insights \u2192 Queries \u2192 RoomFit/\u2026"
+             }
+            },
+            {
+             "type": "metric",
+             "x": 0,
+             "y": 2,
+             "width": 12,
+             "height": 6,
+             "properties": {
+              "title": "API requests and errors",
+              "region": "us-east-1",
+              "view": "timeSeries",
+              "stat": "Sum",
+              "period": 300,
+              "metrics": [
+               [
+                "AWS/ApiGateway",
+                "Count",
+                "ApiName",
+                "${self:service}-${sls:stage}"
+               ],
+               [
+                ".",
+                "4XXError",
+                ".",
+                "."
+               ],
+               [
+                ".",
+                "5XXError",
+                ".",
+                "."
+               ]
+              ]
+             }
+            },
+            {
+             "type": "metric",
+             "x": 12,
+             "y": 2,
+             "width": 12,
+             "height": 6,
+             "properties": {
+              "title": "API latency (p90, ms)",
+              "region": "us-east-1",
+              "view": "timeSeries",
+              "stat": "p90",
+              "period": 300,
+              "metrics": [
+               [
+                "AWS/ApiGateway",
+                "Latency",
+                "ApiName",
+                "${self:service}-${sls:stage}",
+                {
+                 "stat": "p90"
+                }
+               ],
+               [
+                ".",
+                "IntegrationLatency",
+                ".",
+                ".",
+                {
+                 "stat": "p90"
+                }
+               ]
+              ]
+             }
+            },
+            {
+             "type": "metric",
+             "x": 0,
+             "y": 8,
+             "width": 12,
+             "height": 6,
+             "properties": {
+              "title": "Lambda errors per function",
+              "region": "us-east-1",
+              "view": "timeSeries",
+              "stat": "Sum",
+              "period": 300,
+              "metrics": [
+               [
+                "AWS/Lambda",
+                "Errors",
+                "FunctionName",
+                "${self:service}-${sls:stage}-health"
+               ],
+               [
+                "AWS/Lambda",
+                "Errors",
+                "FunctionName",
+                "${self:service}-${sls:stage}-createRoom"
+               ],
+               [
+                "AWS/Lambda",
+                "Errors",
+                "FunctionName",
+                "${self:service}-${sls:stage}-startScan"
+               ],
+               [
+                "AWS/Lambda",
+                "Errors",
+                "FunctionName",
+                "${self:service}-${sls:stage}-rooms"
+               ],
+               [
+                "AWS/Lambda",
+                "Errors",
+                "FunctionName",
+                "${self:service}-${sls:stage}-chat"
+               ],
+               [
+                "AWS/Lambda",
+                "Errors",
+                "FunctionName",
+                "${self:service}-${sls:stage}-product"
+               ],
+               [
+                "AWS/Lambda",
+                "Errors",
+                "FunctionName",
+                "${self:service}-${sls:stage}-adminFailures"
+               ],
+               [
+                "AWS/Lambda",
+                "Errors",
+                "FunctionName",
+                "${self:service}-${sls:stage}-db"
+               ],
+               [
+                "AWS/Lambda",
+                "Errors",
+                "FunctionName",
+                "${self:service}-${sls:stage}-dbProbe"
+               ],
+               [
+                "AWS/Lambda",
+                "Errors",
+                "FunctionName",
+                "${self:service}-${sls:stage}-scanStart"
+               ],
+               [
+                "AWS/Lambda",
+                "Errors",
+                "FunctionName",
+                "${self:service}-${sls:stage}-scanCheck"
+               ],
+               [
+                "AWS/Lambda",
+                "Errors",
+                "FunctionName",
+                "${self:service}-${sls:stage}-scanCancel"
+               ],
+               [
+                "AWS/Lambda",
+                "Errors",
+                "FunctionName",
+                "${self:service}-${sls:stage}-scanSave"
+               ],
+               [
+                "AWS/Lambda",
+                "Errors",
+                "FunctionName",
+                "${self:service}-${sls:stage}-scanFail"
+               ],
+               [
+                "AWS/Lambda",
+                "Errors",
+                "FunctionName",
+                "${self:service}-${sls:stage}-reconcile"
+               ],
+               [
+                "AWS/Lambda",
+                "Errors",
+                "FunctionName",
+                "${self:service}-${sls:stage}-sweepReservations"
+               ],
+               [
+                "AWS/Lambda",
+                "Errors",
+                "FunctionName",
+                "${self:service}-${sls:stage}-jobWorker"
+               ],
+               [
+                "AWS/Lambda",
+                "Errors",
+                "FunctionName",
+                "${self:service}-${sls:stage}-migrate"
+               ]
+              ]
+             }
+            },
+            {
+             "type": "metric",
+             "x": 12,
+             "y": 8,
+             "width": 12,
+             "height": 6,
+             "properties": {
+              "title": "Lambda duration per function (avg, ms)",
+              "region": "us-east-1",
+              "view": "timeSeries",
+              "stat": "Average",
+              "period": 300,
+              "metrics": [
+               [
+                "AWS/Lambda",
+                "Duration",
+                "FunctionName",
+                "${self:service}-${sls:stage}-health"
+               ],
+               [
+                "AWS/Lambda",
+                "Duration",
+                "FunctionName",
+                "${self:service}-${sls:stage}-createRoom"
+               ],
+               [
+                "AWS/Lambda",
+                "Duration",
+                "FunctionName",
+                "${self:service}-${sls:stage}-startScan"
+               ],
+               [
+                "AWS/Lambda",
+                "Duration",
+                "FunctionName",
+                "${self:service}-${sls:stage}-rooms"
+               ],
+               [
+                "AWS/Lambda",
+                "Duration",
+                "FunctionName",
+                "${self:service}-${sls:stage}-chat"
+               ],
+               [
+                "AWS/Lambda",
+                "Duration",
+                "FunctionName",
+                "${self:service}-${sls:stage}-product"
+               ],
+               [
+                "AWS/Lambda",
+                "Duration",
+                "FunctionName",
+                "${self:service}-${sls:stage}-adminFailures"
+               ],
+               [
+                "AWS/Lambda",
+                "Duration",
+                "FunctionName",
+                "${self:service}-${sls:stage}-db"
+               ],
+               [
+                "AWS/Lambda",
+                "Duration",
+                "FunctionName",
+                "${self:service}-${sls:stage}-dbProbe"
+               ],
+               [
+                "AWS/Lambda",
+                "Duration",
+                "FunctionName",
+                "${self:service}-${sls:stage}-scanStart"
+               ],
+               [
+                "AWS/Lambda",
+                "Duration",
+                "FunctionName",
+                "${self:service}-${sls:stage}-scanCheck"
+               ],
+               [
+                "AWS/Lambda",
+                "Duration",
+                "FunctionName",
+                "${self:service}-${sls:stage}-scanCancel"
+               ],
+               [
+                "AWS/Lambda",
+                "Duration",
+                "FunctionName",
+                "${self:service}-${sls:stage}-scanSave"
+               ],
+               [
+                "AWS/Lambda",
+                "Duration",
+                "FunctionName",
+                "${self:service}-${sls:stage}-scanFail"
+               ],
+               [
+                "AWS/Lambda",
+                "Duration",
+                "FunctionName",
+                "${self:service}-${sls:stage}-reconcile"
+               ],
+               [
+                "AWS/Lambda",
+                "Duration",
+                "FunctionName",
+                "${self:service}-${sls:stage}-sweepReservations"
+               ],
+               [
+                "AWS/Lambda",
+                "Duration",
+                "FunctionName",
+                "${self:service}-${sls:stage}-jobWorker"
+               ],
+               [
+                "AWS/Lambda",
+                "Duration",
+                "FunctionName",
+                "${self:service}-${sls:stage}-migrate"
+               ]
+              ]
+             }
+            },
+            {
+             "type": "metric",
+             "x": 0,
+             "y": 14,
+             "width": 12,
+             "height": 6,
+             "properties": {
+              "title": "Scans (Step Functions; rejected videos count as succeeded)",
+              "region": "us-east-1",
+              "view": "timeSeries",
+              "stat": "Sum",
+              "period": 300,
+              "metrics": [
+               [
+                "AWS/States",
+                "ExecutionsStarted",
+                "StateMachineArn",
+                "${param:scanStateMachineArn}"
+               ],
+               [
+                ".",
+                "ExecutionsSucceeded",
+                ".",
+                "."
+               ],
+               [
+                ".",
+                "ExecutionsFailed",
+                ".",
+                "."
+               ],
+               [
+                ".",
+                "ExecutionsTimedOut",
+                ".",
+                "."
+               ]
+              ]
+             }
+            },
+            {
+             "type": "metric",
+             "x": 12,
+             "y": 14,
+             "width": 12,
+             "height": 6,
+             "properties": {
+              "title": "Database",
+              "region": "us-east-1",
+              "view": "timeSeries",
+              "stat": "Maximum",
+              "period": 300,
+              "metrics": [
+               [
+                "AWS/RDS",
+                "DatabaseConnections",
+                "DBInstanceIdentifier",
+                "roomfit"
+               ],
+               [
+                ".",
+                "CPUUtilization",
+                ".",
+                ".",
+                {
+                 "yAxis": "right"
+                }
+               ]
+              ]
+             }
+            },
+            {
+             "type": "metric",
+             "x": 0,
+             "y": 20,
+             "width": 12,
+             "height": 6,
+             "properties": {
+              "title": "Job queue",
+              "region": "us-east-1",
+              "view": "timeSeries",
+              "stat": "Maximum",
+              "period": 300,
+              "metrics": [
+               [
+                "AWS/SQS",
+                "ApproximateNumberOfMessagesVisible",
+                "QueueName",
+                "roomfit-jobs"
+               ],
+               [
+                ".",
+                "ApproximateAgeOfOldestMessage",
+                ".",
+                ".",
+                {
+                 "yAxis": "right"
+                }
+               ],
+               [
+                ".",
+                "ApproximateNumberOfMessagesVisible",
+                ".",
+                "roomfit-jobs-failed",
+                {
+                 "label": "failed jobs"
+                }
+               ]
+              ]
+             }
+            },
+            {
+             "type": "metric",
+             "x": 12,
+             "y": 20,
+             "width": 12,
+             "height": 6,
+             "properties": {
+              "title": "Alerts logged",
+              "region": "us-east-1",
+              "view": "timeSeries",
+              "stat": "Sum",
+              "period": 300,
+              "metrics": [
+               [
+                "RoomFit",
+                "AlertCount"
+               ]
+              ]
+             }
+            },
+            {
+             "type": "log",
+             "x": 0,
+             "y": 26,
+             "width": 24,
+             "height": 6,
+             "properties": {
+              "title": "Cold starts per function (init time, ms)",
+              "region": "us-east-1",
+              "view": "table",
+              "query": "SOURCE '/aws/lambda/${self:service}-${sls:stage}-health' | SOURCE '/aws/lambda/${self:service}-${sls:stage}-createRoom' | SOURCE '/aws/lambda/${self:service}-${sls:stage}-startScan' | SOURCE '/aws/lambda/${self:service}-${sls:stage}-rooms' | SOURCE '/aws/lambda/${self:service}-${sls:stage}-chat' | SOURCE '/aws/lambda/${self:service}-${sls:stage}-product' | SOURCE '/aws/lambda/${self:service}-${sls:stage}-adminFailures' | SOURCE '/aws/lambda/${self:service}-${sls:stage}-db' | SOURCE '/aws/lambda/${self:service}-${sls:stage}-dbProbe' | SOURCE '/aws/lambda/${self:service}-${sls:stage}-scanStart' | SOURCE '/aws/lambda/${self:service}-${sls:stage}-scanCheck' | SOURCE '/aws/lambda/${self:service}-${sls:stage}-scanCancel' | SOURCE '/aws/lambda/${self:service}-${sls:stage}-scanSave' | SOURCE '/aws/lambda/${self:service}-${sls:stage}-scanFail' | SOURCE '/aws/lambda/${self:service}-${sls:stage}-reconcile' | SOURCE '/aws/lambda/${self:service}-${sls:stage}-sweepReservations' | SOURCE '/aws/lambda/${self:service}-${sls:stage}-jobWorker' | SOURCE '/aws/lambda/${self:service}-${sls:stage}-migrate' | filter @type = \"REPORT\" and ispresent(@initDuration) | stats count(*) as coldStarts, avg(@initDuration) as avgInitMs by @log | sort coldStarts desc"
+             }
+            }
+           ]
+          }

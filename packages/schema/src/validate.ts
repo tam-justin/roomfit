@@ -102,7 +102,7 @@ export function sizeProblem(item: Pick<Item, "type" | "size">): string | null {
  * items the user sized or added. Room scale is never a reason (see `scaleStatus` in @roomfit/geometry).
  */
 export function approximateReasons(item: Item): string[] {
-  if (item.origin !== "scan" || item.size_source === "user") return [];
+  if (item.origin !== "scan" || item.size_source === "user" || item.size_source === "product") return [];
   const out: string[] = [];
   if (item.height_lower_bound) out.push("Its top was cut off in the video, so it may be taller");
   if (item.check && sizeProblem(item)) out.push("Its measured shape looks off");
@@ -138,7 +138,7 @@ export function checkRoom(room: Room, extraReasons: string[] = []): CheckedRoom 
   const outline = wallOutline(room.walls);
   const items = room.items.map((item) => {
     const reasons: string[] = [];
-    const size = item.size_source === "user" ? null : sizeProblem(item);
+    const size = item.size_source === "user" || item.size_source === "product" ? null : sizeProblem(item);
     if (size) reasons.push(size);
     if (
       outline.length >= 3 &&

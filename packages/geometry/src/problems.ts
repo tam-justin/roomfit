@@ -1,4 +1,4 @@
-import type { Item, Room } from "@roomfit/schema";
+import type { Item, Room, Vec2 } from "@roomfit/schema";
 import { roomContext, type RoomContext } from "./zones.js";
 import { itemRef } from "./names.js";
 import {
@@ -150,16 +150,75 @@ export function roomProblems(room: Room | RoomContext): Record<string, Problem[]
   return out;
 }
 
-/** How far a copy is set from its original, along both axes by default. */
+/** How far a copy is set from its original when there is no clear spot for it (or no closed outline to search). */
 export const COPY_OFFSET = 0.3;
 
+/** Step of the search grid for a free spot. */
+const FREE_STEP = 0.1;
 /**
- * Where to put a copy of `item` ("Duplicate"): 30 cm from the original, in the first direction that keeps the copy
- * inside the room and clear of every wall. The usual offset (+x, −y) comes first, then the other diagonals, then
- * straight along each axis. Falls back to the usual offset when none fits (or the room has no closed outline).
+ * Farthest a free spot is looked for (m): far enough for any room the scan handles, and it bounds the work (about
+ * 11,000 cells at most) when a full room has no spot, since this runs on the click.
+ */
+const FREE_RADIUS = 6;
+
+/**
+ * The clear spot nearest `from` for `item` at its current angle and size: inside the room, through no wall, on top of
+ * no other item and out of every door swing. Searches a 10 cm grid outward from `from`; a spot with no problem at
+ * all wins unless it is more than 1 m farther than the nearest spot with only warnings (a window, a door whose swing
+ * we don't know), so a copy of a bookshelf under a window stays beside it instead of crossing the room. Problems that don't depend on
+ * where the item stands (taller than the ceiling) are ignored. Null when nothing fits or the room has no closed
+ * outline. `item.id` must not belong to an item in the room unless that item is the one moving.
+ */
+export function freeCenter(room: Room | RoomContext, item: Item, from: Vec2 = item.center): [number, number] | null {
+  const ctx = toContext(room);
+  const poly = ctx.boundary.polygon;
+  if (poly.length < 3) return null;
+  const xs = poly.map((p) => p[0]);
+  const ys = poly.map((p) => p[1]);
+  // Grid steps from `from` to the edges of the room's bounding box: no point outside it can be inside the room.
+  const lo = (v: number, min: number) => Math.ceil((min - v) / FREE_STEP);
+  const hi = (v: number, max: number) => Math.floor((max - v) / FREE_STEP);
+  const [i0, i1] = [lo(from[0], Math.min(...xs)), hi(from[0], Math.max(...xs))];
+  const [j0, j1] = [lo(from[1], Math.min(...ys)), hi(from[1], Math.max(...ys))];
+  const candidates: { c: [number, number]; d: number }[] = [];
+  const maxD = (FREE_RADIUS / FREE_STEP) ** 2;
+  for (let i = i0; i <= i1; i++) {
+    for (let j = j0; j <= j1; j++) {
+      const c: [number, number] = [round(from[0] + i * FREE_STEP), round(from[1] + j * FREE_STEP)];
+      const d = i * i + j * j;
+      if (d > maxD || !pointInPolygon(c, poly)) continue;
+      candidates.push({ c, d });
+    }
+  }
+  candidates.sort((a, b) => a.d - b.d);
+  let warnOnly: { c: [number, number]; r: number } | null = null;
+  for (const { c, d } of candidates) {
+    const r = Math.sqrt(d) * FREE_STEP;
+    // A fully clear spot is worth at most WARN_DETOUR more travel than one with only a warning.
+    if (warnOnly && r > warnOnly.r + WARN_DETOUR) return warnOnly.c;
+    const problems = itemProblems(ctx, { ...item, center: c }).filter((p) => p.code !== "too_tall");
+    if (problems.length === 0) return c;
+    if (!warnOnly && problems.every((p) => p.level === "warn")) warnOnly = { c, r };
+  }
+  return warnOnly?.c ?? null;
+}
+
+/** How much farther than the nearest warning-only spot a fully clear spot may be and still be preferred. */
+const WARN_DETOUR = 1;
+
+const round = (v: number) => Math.round(v * 1000) / 1000;
+
+/**
+ * Where to put a copy of `item` ("Duplicate"): the nearest clear spot to the original (see `freeCenter`), so the copy
+ * sits beside it instead of on top of it. When the room is too full for that, 30 cm off in the first direction that
+ * keeps the copy inside the walls ((+x, −y) first, then the other diagonals, then along each axis); failing that
+ * too, or with no closed outline, 30 cm off (+x, −y).
  */
 export function copyCenter(room: Room | RoomContext, item: Item): [number, number] {
   const ctx = toContext(room);
+  const probe = { ...item, id: `${item.id}\u0000copy` };
+  const free = freeCenter(ctx, probe);
+  if (free) return free;
   const d = COPY_OFFSET;
   const offsets: [number, number][] = [[d, -d], [-d, -d], [d, d], [-d, d], [d, 0], [-d, 0], [0, d], [0, -d]];
   const centers = offsets.map(([dx, dy]): [number, number] => [item.center[0] + dx, item.center[1] + dy]);
