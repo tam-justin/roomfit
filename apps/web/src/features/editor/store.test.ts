@@ -3,6 +3,7 @@ import { sizeProblem, type Room } from "@roomfit/schema";
 import { applyScaleCorrection, moveCorner, resetScaleCorrection, roomProblems, setWallLength } from "@roomfit/geometry";
 import { SAMPLE_ROOMS } from "../../dev/sampleRooms";
 import { ITEM_ICONS } from "../plan/itemIcons";
+import { add, distToSegment, itemBackDir, scale } from "../../lib/roomGeometry";
 import { ITEM_TYPE_OPTIONS, makeItem, nextId } from "./catalog";
 import { canRedo, canUndo, createEditorState, editorReducer, HISTORY_LIMIT, normalizeAngle, selectedItem, type EditorAction, type EditorState } from "./store";
 
@@ -95,21 +96,53 @@ describe("editorReducer", () => {
     expect(run(s, { type: "addItem", item })).toBe(s); // duplicate id ignored
   });
 
-  it("duplicateItem copies with a fresh id, offset, and selects it", () => {
+  it("duplicateItem copies with a fresh id beside the original, clear of everything, and selects it", () => {
     const s = run(createEditorState(room), { type: "duplicateItem", id: "nightstand-1" });
     const copy = find(s, "nightstand-3")!;
     expect(copy).toBeDefined();
-    expect(copy.center).toEqual([0.82 + 0.3, 2.98 - 0.3]);
     expect(copy.origin).toBe("user");
     expect(s.selectedId).toBe("nightstand-3");
+    expect(roomProblems(s.room)[copy.id]).toEqual([]);
+    // Right next to the original: within one footprint plus one 10 cm grid step.
+    const src = find(s, "nightstand-1")!;
+    expect(Math.hypot(copy.center[0] - src.center[0], copy.center[1] - src.center[1])).toBeLessThanOrEqual(Math.hypot(src.size[0], src.size[1]) + 0.1);
   });
 
-  it("duplicateItem keeps a copy of furniture against a wall inside the room", () => {
-    // The desk backs onto w2 (x = 3.6): the usual +x offset would push the copy through it.
+  it("duplicateItem keeps a copy of furniture against a wall inside the room and off the original", () => {
     const s = run(createEditorState(room), { type: "duplicateItem", id: "desk-1" });
     const copy = s.room.items.find((it) => it.id === s.selectedId)!;
-    expect(copy.center[0]).toBeCloseTo(3.3 - 0.3, 9);
-    expect(roomProblems(s.room)[copy.id]!.filter((p) => p.code === "outside_room")).toEqual([]);
+    expect(roomProblems(s.room)[copy.id]!.filter((p) => p.code === "outside_room" || p.code === "overlap")).toEqual([]);
+  });
+
+  it("duplicateItem keeps the original's back wall only while the copy's back is against it", () => {
+    // The desk backs onto w2 (x = 3.6): a copy beside it along that wall keeps w2; one moved off it doesn't.
+    const s = run(createEditorState(room), { type: "duplicateItem", id: "desk-1" });
+    const copy = s.room.items.find((it) => it.id === s.selectedId)!;
+    const w2 = room.walls.find((w) => w.id === "w2")!;
+    const back = add(copy.center, scale(itemBackDir(copy.angle), copy.size[1] / 2));
+    expect(copy.back_wall_id).toBe(distToSegment(back, w2.a, w2.b) < 0.15 ? "w2" : null);
+    // Moved off the wall by hand: a fresh duplicate of a desk placed mid-room carries no wall.
+    const mid = run(createEditorState(room), { type: "moveItem", id: "desk-1", center: [1.8, 1.6] }, { type: "duplicateItem", id: "desk-1" });
+    expect(mid.room.items.find((it) => it.id === mid.selectedId)!.back_wall_id).toBeNull();
+  });
+
+  it("resizeItem to the same size keeps a product page's size as it is", () => {
+    const product: Room = { ...room, items: room.items.map((it) => (it.id === "desk-1" ? { ...it, size_source: "product" as const } : it)) };
+    const desk = product.items.find((it) => it.id === "desk-1")!;
+    const s = run(createEditorState(product), { type: "resizeItem", id: "desk-1", size: [...desk.size] });
+    expect(find(s, "desk-1")!.size_source).toBe("product");
+    expect(s.dirty).toBe(false);
+  });
+
+  it("dirty follows content, not identity: duplicate then delete, or an edit that puts things back, is clean", () => {
+    const dupDel = run(createEditorState(room), { type: "duplicateItem", id: "desk-1" }, { type: "removeItem", id: "desk-2" });
+    expect(dupDel.room).not.toBe(room);
+    expect(dupDel.dirty).toBe(false);
+    const back = run(createEditorState(room), { type: "moveItem", id: "bed-1", center: [1, 1] }, { type: "moveItem", id: "bed-1", center: [1.8, 2.18] });
+    expect(back.dirty).toBe(false);
+    const restored = run(createEditorState(room), { type: "applyRoomEdit", room: structuredClone(room), label: "reset" });
+    expect(restored.dirty).toBe(false);
+    expect(run(dupDel, { type: "moveItem", id: "bed-1", center: [1, 1] }).dirty).toBe(true);
   });
 
   it("duplicateItem names the copy with the next free number", () => {

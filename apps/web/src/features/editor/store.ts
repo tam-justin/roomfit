@@ -1,5 +1,6 @@
 import type { Item, ItemType, Room, Vec2 } from "@roomfit/schema";
 import { copyCenter, copyName } from "@roomfit/geometry";
+import { add, distToSegment, itemBackDir, scale } from "../../lib/roomGeometry";
 import { ITEM_CATALOG, nextId } from "./catalog";
 
 /**
@@ -11,8 +12,9 @@ import { ITEM_CATALOG, nextId } from "./catalog";
  * `gesture` key as the previous change are folded into one undo step, so a drag
  * that fires 60 moveItem actions undoes in one go.
  *
- * Dirty: `dirty` is true when `room` differs (by reference) from the last room
- * that was saved or loaded, so undoing back to the saved state clears it.
+ * Dirty: `dirty` is true when `room` differs in content from the last room that was
+ * saved or loaded, so undoing back to the saved state, or an edit that ends where it
+ * started (duplicate then delete, Reset), clears it.
  */
 
 export const HISTORY_LIMIT = 100;
@@ -102,10 +104,29 @@ function commit(
     past,
     future: [],
     selectedId,
-    dirty: room !== state.savedRoom,
+    dirty: !sameRoom(room, state.savedRoom),
     lastGesture: gesture ?? null,
     lastLabel: label,
   };
+}
+
+/**
+ * Same content as JSON would see it (a key set to undefined counts as missing). Edits copy only the parts they
+ * change, so the reference check skips every untouched wall and item and this stays cheap during a drag.
+ */
+export function sameRoom(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) {
+    const bb = b as unknown[];
+    return a.length === bb.length && a.every((v, i) => sameRoom(v, bb[i]));
+  }
+  const ao = a as Record<string, unknown>;
+  const bo = b as Record<string, unknown>;
+  const keys = (o: Record<string, unknown>) => Object.keys(o).filter((k) => o[k] !== undefined);
+  const ak = keys(ao);
+  return ak.length === keys(bo).length && ak.every((k) => Object.hasOwn(bo, k) && sameRoom(ao[k], bo[k]));
 }
 
 function sameVec(a: readonly number[], b: readonly number[]): boolean {
@@ -129,7 +150,7 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
       if (!action.size.every((v) => Number.isFinite(v) && v > 0)) return state;
       // A size typed or confirmed by the user is the user's size: it no longer needs checking.
       let room = updateItem(state.room, action.id, (it) =>
-        sameVec(it.size, action.size) && it.size_source === "user" && !it.check
+        sameVec(it.size, action.size) && (it.size_source === "user" || it.size_source === "product") && !it.check
           ? it
           : { ...it, size: [action.size[0], action.size[1], action.size[2]], size_source: "user", check: false, check_reason: null },
       );
@@ -160,13 +181,16 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
       const src = state.room.items.find((it) => it.id === action.id);
       if (!src) return state;
       const id = nextId(src.type, state.room.items.map((it) => it.id));
-      // 30 cm away so it's visibly separate, in a direction that keeps it inside the room.
+      // Beside the original at the nearest clear spot (see copyCenter), so the copy doesn't start out overlapping it.
       // A name of its own ("Tall wardrobe 2"), so checks don't read "Tall wardrobe overlaps the tall wardrobe".
+      const center = copyCenter(state.room, src);
       const copy: Item = {
         ...src,
         id,
         name: copyName(src.name, state.room.items.map((it) => it.name)),
-        center: copyCenter(state.room, src),
+        center,
+        // The copy moves with the original's wall (Fix walls) only if it still stands with its back against it.
+        back_wall_id: backAgainst(state.room, src.back_wall_id, center, src) ? src.back_wall_id : null,
         origin: "user",
         rules: [...src.rules],
         size: [...src.size],
@@ -202,7 +226,7 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
         past: state.past.slice(0, -1),
         future: [state.room, ...state.future].slice(0, HISTORY_LIMIT),
         selectedId: selectionIn(prev, state.selectedId),
-        dirty: prev !== state.savedRoom,
+        dirty: !sameRoom(prev, state.savedRoom),
         lastGesture: null,
         lastLabel: null,
       };
@@ -216,7 +240,7 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
         past: [...state.past, state.room].slice(-HISTORY_LIMIT),
         future: state.future.slice(1),
         selectedId: selectionIn(next, state.selectedId),
-        dirty: next !== state.savedRoom,
+        dirty: !sameRoom(next, state.savedRoom),
         lastGesture: null,
         lastLabel: null,
       };
@@ -225,7 +249,7 @@ export function editorReducer(state: EditorState, action: EditorAction): EditorS
       // `room` is what was sent; edits made while the save was in flight stay (and stay dirty).
       const saved = action.room ?? state.room;
       const room = action.from !== undefined && state.room === action.from ? saved : state.room;
-      return { ...state, room, savedRoom: saved, dirty: room !== saved, lastGesture: null };
+      return { ...state, room, savedRoom: saved, dirty: !sameRoom(room, saved), lastGesture: null };
     }
   }
 }
@@ -240,6 +264,14 @@ function forgetCorrectedSize(room: Room, id: string): Room {
   if (!sc || !orig?.size) return room;
   const items = { ...sc.originals.items, [id]: { center: orig.center } };
   return { ...room, scale_correction: { ...sc, originals: { ...sc.originals, items } } };
+}
+
+/** Is the back of `it`, standing at `center`, within 15 cm of wall `wallId` (as Will-it-fit decides it)? */
+function backAgainst(room: Room, wallId: string | null, center: Vec2, it: Item): boolean {
+  const wall = wallId ? room.walls.find((w) => w.id === wallId) : undefined;
+  if (!wall) return false;
+  const backMid = add(center, scale(itemBackDir(it.angle), it.size[1] / 2));
+  return distToSegment(backMid, wall.a, wall.b) < 0.15;
 }
 
 function selectionIn(room: Room, id: string | null): string | null {

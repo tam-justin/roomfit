@@ -8,6 +8,7 @@ import {
   buildBoundary,
   closeGap,
   findOpening,
+  freeCenter,
   moveCorner,
   removeOpening,
   pruneDismissals,
@@ -249,7 +250,9 @@ function WorkspaceInner({
   // Before/after.
   const compareTarget = compareRoom ?? state.savedRoom;
   const compareName = compareLabel ?? (compareRoom ? "the earlier layout" : "the last save");
-  const canCompare = compareTarget !== room;
+  // Against the last save: whenever the content differs (`dirty`), not just the object; an edit that ends where it
+  // started has nothing to compare.
+  const canCompare = compareRoom ? compareTarget !== room : state.dirty;
   const showCompare = compareOn && canCompare && view === "plan";
 
   const edit = useCallback(
@@ -455,7 +458,9 @@ function WorkspaceInner({
   const addItem = (type: ItemType) => {
     const b = roomBounds(room);
     const center: Vec2 = [Math.round(((b.minX + b.maxX) / 2) * 100) / 100, Math.round(((b.minY + b.maxY) / 2) * 100) / 100];
-    dispatch({ type: "addItem", item: makeItem(type, center, room.items.map((i) => i.id)) });
+    // The clear spot nearest the middle of the room, so a new item never lands on top of another one.
+    const it = makeItem(type, center, room.items.map((i) => i.id));
+    dispatch({ type: "addItem", item: { ...it, center: freeCenter(room, it) ?? center } });
     openTool("items");
     setView("plan");
   };

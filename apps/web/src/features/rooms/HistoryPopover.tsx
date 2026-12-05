@@ -76,7 +76,7 @@ export function HistoryPopover({
           </Button>
         </PopoverTrigger>
       </Hint>
-      <PopoverContent aria-label="Version history" className="grid gap-2 p-2">
+      <PopoverContent aria-label="Version history" className="grid grid-cols-[minmax(0,1fr)] gap-2 p-2">
         <div className="flex items-center justify-between gap-2 px-1.5 pt-1">
           <h2 className="text-base font-semibold">History</h2>
           <Button size="sm" variant="quiet" disabled={dirty || version <= 1 || busy !== null} onClick={() => void run("undo", onUndo, true)}>
@@ -99,7 +99,7 @@ export function HistoryPopover({
             </Button>
           </div>
         ) : (
-          <ol className="grid max-h-80 gap-0.5 overflow-y-auto" aria-label="Versions">
+          <ol className="grid max-h-80 grid-cols-[minmax(0,1fr)] gap-0.5 overflow-y-auto" aria-label="Versions">
             {q.data.map((v) => {
               const current = v.version === version;
               return (
@@ -121,7 +121,7 @@ export function HistoryPopover({
                       <Button
                         size="sm"
                         variant={comparing === v.version ? "secondary" : "quiet"}
-                        className="h-7 px-2"
+                        className="h-7 shrink-0 px-2"
                         aria-label={comparing === v.version ? `Stop comparing with version ${v.version}` : `Compare with version ${v.version}`}
                         aria-pressed={comparing === v.version}
                         disabled={busy !== null}
@@ -133,7 +133,7 @@ export function HistoryPopover({
                       <Button
                         size="sm"
                         variant="quiet"
-                        className="h-7 px-2"
+                        className="h-7 shrink-0 px-2"
                         aria-label={`Restore version ${v.version}`}
                         disabled={dirty || busy !== null}
                         onClick={() => void run(`r${v.version}`, () => onRestore(v.version), true)}
