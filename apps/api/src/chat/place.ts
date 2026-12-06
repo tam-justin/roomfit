@@ -23,7 +23,7 @@ import {
 } from "@roomfit/geometry";
 import { blocking, cap, finish, issues, placeItem, type Issue } from "./checks.js";
 import type { Relation, Side } from "./commands.js";
-import { backWallId, castRay, itemPlace, the, wallFrame } from "./describe.js";
+import { alongWall, backWallId, castRay, itemPlace, LONG_SIDE_MARGIN, the, wallFrame } from "./describe.js";
 import { openingName, wallName } from "./names.js";
 import type { ChatOutcome } from "./engine.js";
 import { listOptions, notFoundText, resolveRef, type RefKind } from "./resolve.js";
@@ -35,6 +35,8 @@ export const NEAR_POINT = 1.2;
 /** Gap kept from walls and other furniture, as in findSpots. */
 const MARGIN = 0.05;
 const STEP = 0.05;
+/** Cost (as metres of sliding along the wall) of turning an item a quarter turn to put it against a wall; a half turn costs twice this. */
+const TURN_COST = 0.5;
 const MANY_SPOTS = 400;
 /** Most extra positions fully checked per move (each check floods the walkway grid). */
 const MAX_POSE_CHECKS = 150;
@@ -124,12 +126,21 @@ function extentAlong(f: Footprint, u: Vec2): number {
 }
 
 const backAngle = (n: Vec2) => Math.atan2(-n[0], n[1]);
+/** The angle putting an end (local ±x side) against a wall with room-side normal n, whichever is nearer `current`. */
+const sideAngle = (n: Vec2, current: number) => {
+  const [a, b] = [backAngle(n) + Math.PI / 2, backAngle(n) - Math.PI / 2];
+  return Math.cos(a - current) >= Math.cos(b - current) ? a : b;
+};
 
-/** The item with its back to a wall, slid along it outwards from `anchor` in 5 cm steps. */
-function wallPoses(ctx: RoomContext, wall: Wall, anchor: Vec2, item: Item): Pose[] {
+/**
+ * The item with its back to a wall (or, with `side`, an end: a long side of an item deeper than wide, turned whichever
+ * way is nearer its current angle so a bed is never flipped end for end), slid along it outwards from `anchor` in
+ * 5 cm steps.
+ */
+function wallPoses(ctx: RoomContext, wall: Wall, anchor: Vec2, item: Item, side = false): Pose[] {
   const fr = wallFrame(ctx, wall);
   const L = dist(wall.a, wall.b);
-  const [w, d] = item.size;
+  const [w, d] = side ? [item.size[1], item.size[0]] : item.size;
   const lo = w / 2 + MARGIN;
   const hi = L - w / 2 - MARGIN;
   if (hi < lo) return [];
@@ -139,7 +150,8 @@ function wallPoses(ctx: RoomContext, wall: Wall, anchor: Vec2, item: Item): Pose
     if (t0 - k * STEP >= lo - 1e-9) ts.push(t0 - k * STEP);
     if (t0 + k * STEP <= hi + 1e-9) ts.push(t0 + k * STEP);
   }
-  const angle = backAngle(fr.n);
+  const back = backAngle(fr.n);
+  const angle = side ? sideAngle(fr.n, item.angle) : back;
   return ts.map((t) => ({ center: add(add(wall.a, scale(fr.u, t)), scale(fr.n, d / 2 + MARGIN)), angle }));
 }
 
@@ -255,10 +267,18 @@ function buildGoal(ctx: RoomContext, item: Item, relation: Relation, t: Target |
     const isWindow = t.kind === "window";
     // A window: centred on it. A plain wall: keep the item's position along the wall as far as possible.
     const anchor = isWindow ? t.center : add(t.center, scale(t.u, dot(sub(item.center, t.center), t.u)));
+    // An item clearly deeper than wide (a bed, say) whose long side is already near a plain wall (within NEXT_TO_GAP,
+    // e.g. 30 cm off it) may also end with that long side against the wall, and placements that keep its orientation
+    // are preferred: it slides over instead of turning end-first into the wall. From farther away its back goes to the
+    // wall, as for anything else.
+    const sideways =
+      !isWindow && item.size[1] > item.size[0] + LONG_SIDE_MARGIN && alongWall(room, footprint(item), wall.id, NEXT_TO_GAP) === "long side";
+    // 0 for no turn, TURN_COST for a quarter turn, twice that for flipping it end for end.
+    const turn = (f: Footprint) => (sideways ? TURN_COST * (1 - Math.cos(f.angle - item.angle)) : 0);
     return {
       label: isWindow ? `${rel === "under" ? "under" : "against the wall by"} ${t.name}` : `against ${wallName(room, wall.id)}`,
       accept: (f) => {
-        if (backWallId(room, f) !== wall.id) return false;
+        if (backWallId(room, f) !== wall.id) return sideways && alongWall(room, f, wall.id) === "long side";
         if (!isWindow) return true;
         // The item must cover at least half of the window's span (or half its own width, if narrower).
         const along = extentAlong(f, t.u);
@@ -266,10 +286,12 @@ function buildGoal(ctx: RoomContext, item: Item, relation: Relation, t: Target |
         const overlap = Math.min(off + along / 2, t.width / 2) - Math.max(off - along / 2, -t.width / 2);
         return overlap >= 0.5 * Math.min(along, t.width) - 1e-9;
       },
-      cost: (f) => Math.abs(dot(sub(f.center, anchor), t.u)),
+      cost: (f) => Math.abs(dot(sub(f.center, anchor), t.u)) + turn(f),
       ideal: (f) => sub(f.center, scale(t.u, dot(sub(f.center, anchor), t.u))),
-      poses: () => wallPoses(ctx, wall, anchor, item),
-      zone: fp(add(anchor, scale(t.n, item.size[1] / 2 + MARGIN)), backAngle(t.n)),
+      poses: () => [...wallPoses(ctx, wall, anchor, item), ...(sideways ? wallPoses(ctx, wall, anchor, item, true) : [])],
+      zone: sideways
+        ? fp(add(anchor, scale(t.n, item.size[0] / 2 + MARGIN)), sideAngle(t.n, item.angle))
+        : fp(add(anchor, scale(t.n, item.size[1] / 2 + MARGIN)), backAngle(t.n)),
     };
   }
 
@@ -329,7 +351,10 @@ function poseOk(ctx: RoomContext, item: Item, f: Footprint, before: Map<string, 
   return !reachable || ![...now.values()].some((i) => i.code === "reach" && !before.has(i.key));
 }
 
-/** Slide a chosen placement towards the goal's ideal point in 5 cm steps; keep the closest usable position. */
+/**
+ * Slide a chosen placement towards the goal's ideal point in 5 cm steps; keep the closest usable position that still
+ * meets the goal (the ideal point may lie past the end of the target wall, e.g. on the next piece of a split wall).
+ */
 function slide(ctx: RoomContext, item: Item, f: Footprint, goal: Goal, before: Map<string, Issue>, units: Units, reachable: boolean): Vec2 {
   if (!goal.ideal) return f.center;
   const ideal = goal.ideal(f);
@@ -338,7 +363,7 @@ function slide(ctx: RoomContext, item: Item, f: Footprint, goal: Goal, before: M
   const n = Math.ceil(D / STEP);
   for (let k = 0; k < n; k++) {
     const p = add(ideal, scale(sub(f.center, ideal), k / n));
-    if (poseOk(ctx, item, { ...f, center: p }, before, units, reachable)) return [Math.round(p[0] * 1e4) / 1e4, Math.round(p[1] * 1e4) / 1e4];
+    if (goal.accept({ ...f, center: p }) && poseOk(ctx, item, { ...f, center: p }, before, units, reachable)) return [Math.round(p[0] * 1e4) / 1e4, Math.round(p[1] * 1e4) / 1e4];
   }
   return f.center;
 }
@@ -404,6 +429,13 @@ export function relocate(
     }
     if (r.id === item.id) return { kind: "clarify", reply: `Where should ${the(item)} go? Please name somewhere other than itself.` };
     t = target(ctx, r.kind, r.id);
+  }
+  // "Against wall N" for an item whose back or long side is already on wall N: nothing to do. Without this a bed with
+  // its long side on the wall was turned so its head end (its back) met the wall instead.
+  const already = t?.kind === "wall" && relation !== "opposite" ? alongWall(room, footprint(item), t.id) : null;
+  if (t && already) {
+    const how = already === "back" ? "its back is against it" : "its long side is along it";
+    return { kind: "answer", reply: `${cap(the(item))} is already against ${t.name}: ${how}. I left it where it is.` };
   }
   const goal = buildGoal(ctx, item, relation, t, side);
   if ("clarify" in goal) return { kind: "clarify", reply: goal.clarify };
