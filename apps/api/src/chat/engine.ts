@@ -1,7 +1,7 @@
 import type { AiClient, AiMessage, AiReply, AiRequest } from "@roomfit/adapters/ai";
 import type { Item, Room } from "@roomfit/schema";
 import { findSpots, formatArea, formatLength, lowerStart, normalizeAngle, roomContext, walkway, withArticle, type RoomContext, type Units } from "@roomfit/geometry";
-import { added, finish, issues, placeItem } from "./checks.js";
+import { added, cap, finish, issues, placeItem } from "./checks.js";
 import { parseCommand, type ChatCommand, type Relation, type Step } from "./commands.js";
 import { itemPlace, nameIds, sizeText, systemPrompt, the } from "./describe.js";
 import { relocate } from "./place.js";
@@ -195,17 +195,31 @@ export function fitAnswer(
  * steps before it left (code computes and checks every position). A step the checks refused is tried once more, in
  * order, after the others (something in the way may have moved), unless a later step that worked moved or was placed
  * by the same item (redoing it then would leave that step's result behind). Steps still failing are skipped and named.
- * The whole result is then checked once against the original room and is always a preview.
+ * A step that needs nothing done (the item is already there) counts as done without a change; a step on an item an
+ * earlier step removed is skipped. If nothing changes, the turn is an answer. Otherwise the whole result is checked once
+ * against the original room and is always a preview.
  */
 function runPlan(ctx: RoomContext, cmd: Extract<ChatCommand, { command: "plan" }>, message: string, units: Units): ChatOutcome {
   let current = ctx.room;
   const steps: unknown[] = [];
   const done: string[] = [];
+  const kept: string[] = [];
+  const removedIds = new Set<string>();
+  const changed = (o: ChatOutcome) => o.kind === "applied" || o.kind === "preview";
   const run = (step: Step): ChatOutcome => {
+    const gone = stepRefs(step)
+      .map((text) => resolveRef(ctx.room, text, ["item"]))
+      .map((r) => (r.ok && removedIds.has(r.id) ? ctx.room.items.find((i) => i.id === r.id) : undefined))
+      .find((i) => i);
+    if (gone) return { kind: "clarify", reply: `${cap(the(gone))} was removed in an earlier step.` };
     const out = execute(roomContext(current), step, message, units);
+    if (out.kind === "answer") kept.push(keptText(out.reply));
     if (out.kind !== "applied" && out.kind !== "preview") return out;
-    const removed = step.command === "remove" ? current.items.find((i) => i.id === (out.command as { item: string }).item) : undefined;
-    done.push(removed ? `Removed ${the(removed)}.` : (out.summary ?? out.reply));
+    if (step.command === "remove") {
+      const id = (out.command as { item: string }).item;
+      removedIds.add(id);
+      done.push(`Removed ${the(current.items.find((i) => i.id === id)!)}.`);
+    } else done.push(out.summary ?? out.reply);
     steps.push(out.command);
     current = out.room;
     return out;
@@ -215,17 +229,35 @@ function runPlan(ctx: RoomContext, cmd: Extract<ChatCommand, { command: "plan" }
   // Unknown items and questions won't change on a second try, so only refusals are retried.
   const skipped: string[] = [];
   first.forEach(({ step, out }, k) => {
-    if (out.kind === "applied" || out.kind === "preview") return;
+    if (changed(out) || out.kind === "answer") return;
     const item = out.kind === "refused" ? itemsOf(out.command)[0] : undefined;
-    const usedLater = !!item && first.slice(k + 1).some((l) => (l.out.kind === "applied" || l.out.kind === "preview") && itemsOf(l.out.command).includes(item));
+    const usedLater = !!item && first.slice(k + 1).some((l) => changed(l.out) && itemsOf(l.out.command).includes(item));
     const again = item && !usedLater ? run(step) : out;
-    if (again.kind !== "applied" && again.kind !== "preview") skipped.push(nameIds(current, again.reply));
+    // Names from the original room too: an item removed by an earlier step is no longer in `current`.
+    if (!changed(again) && again.kind !== "answer") skipped.push(nameIds(ctx.room, nameIds(current, again.reply)));
   });
   // Each skipped step's own reply, whole: it says why (and may ask a question).
-  if (!done.length) return { kind: "answer", reply: `I couldn't make any of those changes: ${skipped.join(" ")}` };
   const skips = skipped.length ? ` Skipped: ${skipped.join(" ")}` : "";
-  const summary = `Here's a new layout for ${nameIds(ctx.room, cmd.goal)}. ${done.join(" ")}${skips} It's a preview; confirm to apply it.`;
+  if (!done.length) {
+    if (kept.length) return { kind: "answer", reply: `Nothing needed to change: ${kept.join(" ")}${skips}` };
+    return { kind: "answer", reply: `I couldn't make any of those changes: ${skipped.join(" ")}` };
+  }
+  const left = kept.length ? ` ${kept.join(" ")}` : "";
+  const summary = `Here's a new layout for your ${nameIds(ctx.room, cmd.goal)}. ${done.join(" ")}${left}${skips} It's a preview; confirm to apply it.`;
   return finish(ctx, current, { command: "plan", goal: cmd.goal, steps }, "preview", summary, "rearrange the room", units);
+}
+
+/** The item references a plan step names (its item, and its target if any), as the model wrote them. */
+function stepRefs(step: Step): string[] {
+  if (step.command === "place_near") return [step.item, step.target];
+  if (step.command === "move") return [step.item, step.to.target ?? ""].filter(Boolean);
+  return [step.item];
+}
+
+/** "The bed is already against wall 2: … I left it where it is." → "Left the bed against wall 2." */
+function keptText(reply: string): string {
+  const m = /^(.+?) is already against (.+?):/.exec(reply);
+  return m ? `Left ${lowerStart(m[1]!)} against ${m[2]}.` : reply;
 }
 
 /** Item IDs a resolved step command moves or places by: its item first, then its target (if any). */

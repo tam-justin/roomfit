@@ -373,7 +373,7 @@ describe("plans: several commands in one turn", () => {
         ],
       },
     });
-    expect(out.reply).toMatch(/^Here's a new layout for study room\. Moved the desk under the window: it's now .*\. Turned the desk chair 90° counter-clockwise\. It's a preview; confirm to apply it\. /);
+    expect(out.reply).toMatch(/^Here's a new layout for your study room\. Moved the desk under the window: it's now .*\. Turned the desk chair 90° counter-clockwise\. It's a preview; confirm to apply it\. /);
     expect(out.reply).toContain("nothing new is in the way");
     expect(out.reply).not.toMatch(/\b(i\d|w\d|win\d)\b/);
   });
@@ -383,7 +383,7 @@ describe("plans: several commands in one turn", () => {
     const { out } = await chat(room, "clear out the desk and turn the chair", [plan("reading corner", [{ command: "remove", item: "i3" }, { command: "rotate", item: "i4", degrees: 90 }])]);
     const after = changed(out);
     expect(after.items.map((i) => i.id)).toEqual(["i0", "i1", "i2", "i4"]);
-    expect(out.reply).toMatch(/^Here's a new layout for reading corner\. Removed the desk\. Turned the desk chair 90°/);
+    expect(out.reply).toMatch(/^Here's a new layout for your reading corner\. Removed the desk\. Turned the desk chair 90°/);
   });
 
   it("a step that can't be done is skipped and named; the others still happen", async () => {
@@ -414,7 +414,7 @@ describe("plans: several commands in one turn", () => {
     expect([...badKeys(after)].filter((k) => !badKeys(room).has(k))).toEqual([]); // the walkway note is only a heads-up
     // Done in the order they happened; nothing left skipped.
     expect(out).toMatchObject({ command: { steps: [{ item: "s1" }, { item: "i3" }] } });
-    expect(out.reply).toMatch(/^Here's a new layout for study room\. Moved the sofa against wall 4: .* Moved the desk under the window: /);
+    expect(out.reply).toMatch(/^Here's a new layout for your study room\. Moved the sofa against wall 4: .* Moved the desk under the window: /);
     expect(out.reply).not.toContain("Skipped");
     // Without the plan the desk step alone is refused: the second pass is what made it work.
     const alone = await chat(room, "desk under the window", [say({ command: "move", item: "i3", to: { target: "window 1", relation: "under" } })]);
@@ -475,6 +475,31 @@ describe("plans: several commands in one turn", () => {
     const fit = await chat(room, "will a 390 x 390 x 75 cm rug fit?", [say({ command: "find_spot", size: "390 x 390 x 75 cm", name: "rug" })], "ft");
     expect(fit.out.reply).toMatch(/with a 2″ gap/);
     expect(fit.out.reply).not.toMatch(/\bcm\b/);
+  });
+
+  it("a step on an item an earlier step removed is skipped by name, never by ID", async () => {
+    const noId = /\b(w\d+|d\d+|win\d+|i\d+)\b/;
+    // Placed next to the removed desk.
+    const near = await chat(bedroom(), "no desk; chair next to the desk", [plan("bedroom", [{ command: "remove", item: "i3" }, { command: "place_near", item: "i4", target: "i3", side: null }])]);
+    expect(changed(near.out).items.map((i) => i.id)).toEqual(["i0", "i1", "i2", "i4"]);
+    expect(near.out.reply).toMatch(/^Here's a new layout for your bedroom\. Removed the desk\. Skipped: The desk was removed in an earlier step\. It's a preview/);
+    expect(near.out.reply).not.toMatch(noId);
+    // The removed item itself, named by the model's words.
+    const self = await chat(bedroom(), "no desk; turn the desk", [plan("bedroom", [{ command: "remove", item: "desk" }, { command: "rotate", item: "desk", degrees: 90 }])]);
+    expect(self.out.reply).toContain("Skipped: The desk was removed in an earlier step.");
+    expect(self.out.reply).not.toMatch(noId);
+  });
+
+  it("a step whose item is already in place counts as done, not skipped", async () => {
+    // The bed's back is already against wall 3.
+    const against = { command: "move", item: "i0", to: { target: "wall 3", relation: "against" } };
+    const both = await chat(bedroom(), "bed against wall 3, turn the chair", [plan("bedroom", [against, { command: "rotate", item: "i4", degrees: 90 }])]);
+    expect(both.out.kind).toBe("preview");
+    expect(both.out.reply).toMatch(/^Here's a new layout for your bedroom\. Turned the desk chair 90° counter-clockwise\. Left the bed against wall 3\. It's a preview/);
+    expect(both.out.reply).not.toContain("Skipped");
+    // Nothing to do at all: a plain answer, no preview.
+    const only = await chat(bedroom(), "bed against wall 3", [plan("bedroom", [against])]);
+    expect(only.out).toEqual({ kind: "answer", reply: "Nothing needed to change: Left the bed against wall 3." });
   });
 
   it("when no step can be done the turn is an answer that says why", async () => {
