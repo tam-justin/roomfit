@@ -285,6 +285,7 @@ Rules:
 - "under the window" → move with relation "under" and the window's name (e.g. "window 1"). "against wall 3" → relation "against" with target "wall 3". "in the middle of the room" → relation "center of room" with target null. "next to X" → place_near.
 - Several changes in one message, or "redesign", "rearrange" or "make it a <kind of room>" with a style or purpose → plan. Choose the arrangement yourself with common furniture sense (bed head against a wall, desk near a window, chair at the desk, nightstand beside the bed, keep the path from the door clear), using only the room facts listed below.
 - In a plan the steps run in order, so move big items first. Each step follows the same naming rules as a single command.
+- If something is in the spot where an item should go, add an earlier step that moves it somewhere sensible first. Use the room facts below to see what is where. Keep the whole plan to at most ${MAX_PLAN_STEPS} steps.
 - Plain "give me more space" or "more room to walk" with no other goal → suggest_layout.
 - Use answer only for questions about the room that need no change and no fit check, using the facts below. Keep it short.
 - Reply with the JSON object only, no other text.

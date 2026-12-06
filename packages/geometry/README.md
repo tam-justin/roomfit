@@ -150,7 +150,7 @@ boundaryIssue(b: Boundary, units?): string | null   // "The walls don't close (1
 Order: `boundary` (only when the outline isn't ok), `overlaps` (overlap/outside/too tall; first one named, e.g.
 "Bed overlaps the desk (and 1 more)" / "Nothing overlaps"), `doors` ("Door opens fully" / "Door is blocked by the
 wardrobe" / warn "may be blocked … (we don't know which way it swings)"), `windows`, `reach` ("Every item can be
-reached from the door" / "You can't reach the nightstand from the door with a 50 cm walkway"), `walkway`
+reached from the door" / "You can't reach the nightstand from the door with a 50 cm walkway" in cm, "1′ 8″" in ft), `walkway`
 ("Walkway to everything (47 sq ft open floor)").
 
 `checksFor(room, { dismissals: true })` honours `room.dismissed` (see below): dismissed warnings don't count (a line
@@ -217,7 +217,7 @@ the door), and best-first candidates get the walkway check (the item must be rea
 and must not cut off anything that was reachable). Spots closer than 15 cm to a chosen spot are skipped.
 
 `failed` (only when `spots` is empty) counts candidates by their first failing check, most common first, e.g.
-`{ check: "room", message: "No spot inside the walls is big enough for 16′ 5″ × 2′ 0″ with a 5 cm gap" }`.
+`{ check: "room", message: "No spot inside the walls is big enough for 16′ 5″ × 2′ 0″ with a 2″ gap" }` (lengths in the `units` option).
 
 `uncertain` is set — show the spots as a best guess, not a confident yes — when the outline isn't closed or crosses
 itself; when a returned spot is within 30 cm of an unknown-swing door zone, an `approximate` wall or a `check: true`

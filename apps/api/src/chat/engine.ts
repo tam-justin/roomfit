@@ -2,7 +2,7 @@ import type { AiClient, AiMessage, AiReply, AiRequest } from "@roomfit/adapters/
 import type { Item, Room } from "@roomfit/schema";
 import { findSpots, formatArea, formatLength, lowerStart, normalizeAngle, roomContext, walkway, withArticle, type RoomContext, type Units } from "@roomfit/geometry";
 import { added, finish, issues, placeItem } from "./checks.js";
-import { parseCommand, type ChatCommand, type Relation } from "./commands.js";
+import { parseCommand, type ChatCommand, type Relation, type Step } from "./commands.js";
 import { itemPlace, nameIds, sizeText, systemPrompt, the } from "./describe.js";
 import { relocate } from "./place.js";
 import { DEFAULT_HEIGHT, extractSize, listOptions, MAX_SIDE, MIN_SIDE, notFoundText, resolveRef } from "./resolve.js";
@@ -192,30 +192,46 @@ export function fitAnswer(
 
 /**
  * plan(goal, steps): the model decided what goes where; each step runs in order as its own command on the room the
- * steps before it left (code computes and checks every position). A step that can't be done is skipped and named.
+ * steps before it left (code computes and checks every position). A step the checks refused is tried once more, in
+ * order, after the others (something in the way may have moved), unless a later step that worked moved or was placed
+ * by the same item (redoing it then would leave that step's result behind). Steps still failing are skipped and named.
  * The whole result is then checked once against the original room and is always a preview.
  */
 function runPlan(ctx: RoomContext, cmd: Extract<ChatCommand, { command: "plan" }>, message: string, units: Units): ChatOutcome {
   let current = ctx.room;
   const steps: unknown[] = [];
   const done: string[] = [];
-  const skipped: string[] = [];
-  for (const step of cmd.steps) {
+  const run = (step: Step): ChatOutcome => {
     const out = execute(roomContext(current), step, message, units);
-    if (out.kind === "applied" || out.kind === "preview") {
-      const removed = step.command === "remove" ? current.items.find((i) => i.id === (out.command as { item: string }).item) : undefined;
-      done.push(removed ? `Removed ${the(removed)}.` : (out.summary ?? out.reply));
-      steps.push(out.command);
-      current = out.room;
-    } else {
-      skipped.push(nameIds(current, out.reply));
-    }
-  }
+    if (out.kind !== "applied" && out.kind !== "preview") return out;
+    const removed = step.command === "remove" ? current.items.find((i) => i.id === (out.command as { item: string }).item) : undefined;
+    done.push(removed ? `Removed ${the(removed)}.` : (out.summary ?? out.reply));
+    steps.push(out.command);
+    current = out.room;
+    return out;
+  };
+  const first = cmd.steps.map((step) => ({ step, out: run(step) }));
+  // Second pass: a refused step may have failed only because a later step had not yet moved something out of its way.
+  // Unknown items and questions won't change on a second try, so only refusals are retried.
+  const skipped: string[] = [];
+  first.forEach(({ step, out }, k) => {
+    if (out.kind === "applied" || out.kind === "preview") return;
+    const item = out.kind === "refused" ? itemsOf(out.command)[0] : undefined;
+    const usedLater = !!item && first.slice(k + 1).some((l) => (l.out.kind === "applied" || l.out.kind === "preview") && itemsOf(l.out.command).includes(item));
+    const again = item && !usedLater ? run(step) : out;
+    if (again.kind !== "applied" && again.kind !== "preview") skipped.push(nameIds(current, again.reply));
+  });
   // Each skipped step's own reply, whole: it says why (and may ask a question).
   if (!done.length) return { kind: "answer", reply: `I couldn't make any of those changes: ${skipped.join(" ")}` };
   const skips = skipped.length ? ` Skipped: ${skipped.join(" ")}` : "";
   const summary = `Here's a new layout for ${nameIds(ctx.room, cmd.goal)}. ${done.join(" ")}${skips} It's a preview; confirm to apply it.`;
   return finish(ctx, current, { command: "plan", goal: cmd.goal, steps }, "preview", summary, "rearrange the room", units);
+}
+
+/** Item IDs a resolved step command moves or places by: its item first, then its target (if any). */
+function itemsOf(command: unknown): string[] {
+  const c = command as { item?: unknown; target?: unknown; to?: { target?: unknown } } | null;
+  return [c?.item, c?.target, c?.to?.target].filter((x): x is string => typeof x === "string");
 }
 
 /**

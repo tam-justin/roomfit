@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findSpots, footprint, itemProblems, rectsOverlap, walkway, WINDOW_ZONE_DEPTH } from "../src/index.js";
+import { checksFor, findSpots, footprint, itemProblems, rectsOverlap, walkway, WINDOW_ZONE_DEPTH } from "../src/index.js";
 import { deg, door, item, rectRoom, room, wallsFrom, windowAt } from "./helpers.js";
 import type { Item, Room, Vec2 } from "@roomfit/schema";
 
@@ -67,6 +67,13 @@ describe("findSpots", () => {
     expect(res.failed[0]!.check).toBe("room");
     expect(res.failed[0]!.message).toMatch(/inside the walls/);
     expect(res.failed[0]!.count).toBeGreaterThan(0);
+  });
+
+  it("failure messages follow the user's units: no cm in feet and inches", () => {
+    const ft = findSpots(bedroom(), { width: 5, depth: 0.6, height: 0.75 }, { units: "ft" });
+    expect(ft.failed[0]!.message).toBe("No spot inside the walls is big enough for 16′ 5″ × 2′ 0″ with a 2″ gap");
+    const cm = findSpots(bedroom(), { width: 5, depth: 0.6, height: 0.75 }, { units: "cm" });
+    expect(cm.failed[0]!.message).toBe("No spot inside the walls is big enough for 500 cm × 60 cm with a 5 cm gap");
   });
 
   it("an item taller than the ceiling fails on the ceiling", () => {
@@ -202,5 +209,14 @@ describe("findSpots", () => {
     const ms = performance.now() - t0;
     expect(res.spots.length).toBeGreaterThan(0);
     expect(ms).toBeLessThan(500);
+  });
+});
+
+describe("walkway text follows the user's units", () => {
+  it("a blocked way in names the walkway width in feet and inches or cm", () => {
+    const r = rectRoom(4, 4, { doors: [door("d1", "w1", [0.7, 0], 0.8)], items: [item("chest", [0.7, 0.45], [1.6, 0.8, 0.8])] });
+    const msg = (units: "ft" | "cm") => checksFor(r, { units }).find((c) => c.id === "walkway")!.message;
+    expect(msg("ft")).toBe("No 1′ 8″ walkway from the door");
+    expect(msg("cm")).toBe("No 50 cm walkway from the door");
   });
 });

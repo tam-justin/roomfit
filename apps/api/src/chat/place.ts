@@ -17,6 +17,7 @@ import {
   scale,
   segmentDistance,
   sub,
+  WALKWAY,
   type Footprint,
   type RoomContext,
   type Units,
@@ -368,7 +369,7 @@ function slide(ctx: RoomContext, item: Item, f: Footprint, goal: Goal, before: M
   return f.center;
 }
 
-function blockedReasons(ctx: RoomContext, item: Item, goal: Goal, fitFailure: string | null): string[] {
+function blockedReasons(ctx: RoomContext, item: Item, goal: Goal, fitFailure: string | null, units: Units): string[] {
   const reasons: string[] = [];
   if (goal.zone) {
     const zone = goal.zone;
@@ -381,7 +382,7 @@ function blockedReasons(ctx: RoomContext, item: Item, goal: Goal, fitFailure: st
   if (!reasons.length && fitFailure) reasons.push(fitFailure);
   if (!reasons.length) {
     reasons.push(
-      `there's no free spot there for ${formatLength(item.size[0], "cm")} × ${formatLength(item.size[1], "cm")} that keeps a 5 cm gap, the doors clear and the 50 cm walkway open`,
+      `there's no free spot there for ${formatLength(item.size[0], units)} × ${formatLength(item.size[1], units)} that keeps a ${formatLength(MARGIN, units)} gap, the doors clear and the ${formatLength(WALKWAY, units)} walkway open`,
     );
   }
   return reasons;
@@ -477,7 +478,7 @@ export function relocate(
     }
   }
   if (!chosen) {
-    const reasons = blockedReasons(ctx, item, goal, fit.spots.length ? null : (fit.failed[0]?.message ?? null));
+    const reasons = blockedReasons(ctx, item, goal, fit.spots.length ? null : (fit.failed[0]?.message ?? null), units);
     return { kind: "refused", command, reasons, reply: `I can't move ${the(item)} ${goal.label}: ${reasons.join("; ")}.` };
   }
   const center = slide(ctx, item, chosen, goal, before, units, reachable);

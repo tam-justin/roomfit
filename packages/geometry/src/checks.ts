@@ -164,7 +164,7 @@ export function checksFor(room: Room | RoomContext, opts: ChecksOptions = {}): C
   else push({ id: "windows", ok: true, level: "good", message: winOff.length ? "Nothing else covers a window" : "Windows are clear", itemIds: [] }, [], winOff);
 
   const walk = walkway(ctx);
-  const clearance = formatLength(WALKWAY, "cm");
+  const clearance = formatLength(WALKWAY, units);
   const noWalk: DismissTarget = { code: "no_walkway" };
   const noWalkRef = (message: string): DismissRef => ({ key: problemKey(null, noWalk), itemId: null, target: noWalk, message, level: "bad" });
   if (!walk.entryOk) {

@@ -329,12 +329,12 @@ export function findSpots(room: Room | RoomContext, spec: FitSpec, opts: FindSpo
 
   const messages: Record<FitCheck, string> = {
     ceiling: `It's taller than the ceiling (${fmt(ctx.ceiling)})`,
-    room: `No spot inside the walls is big enough for ${fmt(w)} × ${fmt(d)} with a ${formatLength(margin, "cm")} gap`,
+    room: `No spot inside the walls is big enough for ${fmt(w)} × ${fmt(d)} with a ${fmt(margin)} gap`,
     items: "Other furniture is in the way everywhere it would fit",
     door: "It would block a door from opening",
     window: "It's too tall to stand in front of the window",
     against_wall: `Items taller than ${fmt(TALL_HEIGHT)} need to stand against a wall, and no wall spot is free`,
-    walkway: `It would block the ${formatLength(walkwayWidth, "cm")} walkway from the door, or couldn't be reached`,
+    walkway: `It would block the ${fmt(walkwayWidth)} walkway from the door, or couldn't be reached`,
   };
   const failed: FitFailure[] = spots.length
     ? []

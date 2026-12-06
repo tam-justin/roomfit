@@ -397,6 +397,86 @@ describe("plans: several commands in one turn", () => {
     expect(out.reply).toMatch(/Skipped: I couldn't find "piano" in this room\. The furniture here is: .*Which one did you mean\? It's a preview; confirm to apply it\./);
   });
 
+  it("a step blocked by something a later step moves away is tried again after the others", async () => {
+    const room = bedroom();
+    room.items.push(extra("s1", "Sofa", "sofa", [3.35, 1.8], [1.6, 0.5, 0.7], Math.PI / 2));
+    expect(badKeys(room).size).toBe(0);
+    const { out } = await chat(room, "desk under the window, sofa out of the way", [
+      plan("study room", [
+        { command: "move", item: "i3", to: { target: "window 1", relation: "under" } },
+        { command: "move", item: "s1", to: { target: "wall 4", relation: "against" } },
+      ]),
+    ]);
+    expect(out.kind).toBe("preview");
+    const after = changed(out);
+    expect(after.items.find((i) => i.id === "s1")!.back_wall_id).toBe("w3");
+    expect(after.items.find((i) => i.id === "i3")!.back_wall_id).toBe("w1");
+    expect([...badKeys(after)].filter((k) => !badKeys(room).has(k))).toEqual([]); // the walkway note is only a heads-up
+    // Done in the order they happened; nothing left skipped.
+    expect(out).toMatchObject({ command: { steps: [{ item: "s1" }, { item: "i3" }] } });
+    expect(out.reply).toMatch(/^Here's a new layout for study room\. Moved the sofa against wall 4: .* Moved the desk under the window: /);
+    expect(out.reply).not.toContain("Skipped");
+    // Without the plan the desk step alone is refused: the second pass is what made it work.
+    const alone = await chat(room, "desk under the window", [say({ command: "move", item: "i3", to: { target: "window 1", relation: "under" } })]);
+    expect(alone.out).toMatchObject({ kind: "refused", reasons: ["The sofa is in the way"] });
+  });
+
+  it("a step still refused on the second pass is skipped once, with its reason", async () => {
+    const room = bedroom();
+    room.items.push(extra("s1", "Sofa", "sofa", [3.35, 1.8], [1.6, 0.5, 0.7], Math.PI / 2));
+    const { out } = await chat(room, "desk under the window, turn the chair", [
+      plan("study room", [{ command: "move", item: "i3", to: { target: "window 1", relation: "under" } }, { command: "rotate", item: "i4", degrees: 90 }]),
+    ]);
+    expect(changed(out).items.find((i) => i.id === "i3")).toEqual(room.items.find((i) => i.id === "i3"));
+    expect(out.reply.match(/I can't move the desk under the window: The sofa is in the way\./g)).toHaveLength(1);
+    expect(out.reply).toMatch(/ Skipped: I can't move the desk under the window: The sofa is in the way\. It's a preview/);
+  });
+
+  it("only refused steps are tried again: an unknown item is named once", async () => {
+    const { out } = await chat(bedroom(), "move the piano and turn the chair", [plan("music room", [{ command: "remove", item: "piano" }, { command: "rotate", item: "i4", degrees: 90 }])]);
+    expect(out.reply.match(/I couldn't find "piano"/g)).toHaveLength(1);
+  });
+
+  it("a refused step is not redone after a later step was placed by (or moved) the same item", async () => {
+    // Turning the bed 90° is refused only because of the nightstands; removing them lets the second pass turn it.
+    const steps = [
+      { command: "rotate", item: "i0", degrees: 90 },
+      { command: "remove", item: "i1" },
+      { command: "remove", item: "i2" },
+    ];
+    const free = await chat(bedroom(), "turn the bed, no nightstands", [plan("guest room", steps)]);
+    const bed0 = bedroom().items.find((i) => i.id === "i0")!;
+    expect(changed(free.out).items.find((i) => i.id === "i0")!.angle).toBeCloseTo(normalizeAngle(bed0.angle + Math.PI / 2), 6);
+    expect(free.out.reply).not.toContain("Skipped");
+
+    // With the chair then placed next to the bed, turning the bed afterwards would leave the chair beside its old spot.
+    const { out } = await chat(bedroom(), "turn the bed, no nightstands, chair by the bed", [plan("guest room", [...steps, { command: "place_near", item: "i4", target: "i0", side: null }])]);
+    const after = changed(out);
+    expect(after.items.find((i) => i.id === "i0")).toEqual(bed0);
+    expect(after.items.find((i) => i.id === "i4")!.origin).toBe("chat");
+    expect(out.reply).toMatch(/ Skipped: I didn't turn the bed: The bed overlaps Nightstand 1; The bed overlaps Nightstand 2\. It's a preview/);
+  });
+
+  it("in feet and inches no reply says cm", async () => {
+    const room = bedroom();
+    room.items.push(extra("s1", "Sofa", "sofa", [3.35, 1.8], [1.6, 0.5, 0.7], Math.PI / 2));
+    // The same plan as the second-pass test leaves Nightstand 1 out of reach: the heads-up names the walkway width.
+    const { out } = await chat(room, "desk under the window, sofa out of the way", [
+      plan("study room", [{ command: "move", item: "i3", to: { target: "window 1", relation: "under" } }, { command: "move", item: "s1", to: { target: "wall 4", relation: "against" } }]),
+    ], "ft");
+    expect(out.reply).toContain("You couldn't reach Nightstand 1 from the door with a 1′ 8″ walkway");
+    expect(out.reply).not.toMatch(/\bcm\b/);
+    // A refused move whose reason is findSpots' own message.
+    const big = bedroom();
+    big.items = [extra("t1", "Table", "table", [1.8, 1.9], [3.4, 1.2, 0.75])];
+    const refused = await chat(big, "move the table against wall 2", [say({ command: "move", item: "t1", to: { target: "wall 2", relation: "against" } })], "ft");
+    expect(refused.out.reply).toMatch(/[0-9]″ (gap|walkway)/);
+    expect(refused.out.reply).not.toMatch(/\bcm\b/);
+    const fit = await chat(room, "will a 390 x 390 x 75 cm rug fit?", [say({ command: "find_spot", size: "390 x 390 x 75 cm", name: "rug" })], "ft");
+    expect(fit.out.reply).toMatch(/with a 2″ gap/);
+    expect(fit.out.reply).not.toMatch(/\bcm\b/);
+  });
+
   it("when no step can be done the turn is an answer that says why", async () => {
     const { out } = await chat(bedroom(), "move the piano", [plan("music room", [{ command: "remove", item: "piano" }])]);
     expect(out.kind).toBe("answer");
