@@ -97,5 +97,5 @@ export function finish(
   const checked = notes.length
     ? `Nothing overlaps and the doors still open. Heads up: ${notes.join("; ")}.`
     : "I checked overlaps, walls, doors, windows and the walkway: nothing new is in the way.";
-  return { kind, command, room: after, reply: `${summary} ${checked}` };
+  return { kind, command, room: after, reply: `${summary} ${checked}`, summary };
 }

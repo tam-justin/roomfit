@@ -38,8 +38,9 @@ export interface Candidate {
 }
 
 export type ChatOutcome =
-  | { kind: "applied"; reply: string; command: unknown; room: Room }
-  | { kind: "preview"; reply: string; command: unknown; room: Room }
+  // `summary` is the reply without the checks' sentence (a plan lists its steps' summaries).
+  | { kind: "applied"; reply: string; command: unknown; room: Room; summary?: string }
+  | { kind: "preview"; reply: string; command: unknown; room: Room; summary?: string }
   | { kind: "refused"; reply: string; command: unknown; reasons: string[] }
   | { kind: "clarify"; reply: string }
   | { kind: "answer"; reply: string; candidates?: Candidate[] };
@@ -81,7 +82,7 @@ export async function runChat(input: ChatInput): Promise<ChatOutcome> {
       messages: [
         ...messages,
         { role: "assistant", text: first.text.slice(0, 2000) },
-        { role: "user", text: `${parsed.error} Reply again with exactly one JSON command object in one of the listed shapes, and nothing else.` },
+        { role: "user", text: `${parsed.error} Reply again with exactly one JSON object (a command or a plan) in one of the listed shapes, and nothing else.` },
       ],
     });
     input.onReply?.(again);
@@ -104,6 +105,8 @@ export function execute(ctx: RoomContext, cmd: ChatCommand, message: string, uni
       return findSpotTurn(ctx, cmd, message, units);
     case "suggest_layout":
       return suggestLayout(ctx, cmd, units);
+    case "plan":
+      return runPlan(ctx, cmd, message, units);
     default:
       break;
   }
@@ -185,6 +188,34 @@ export function fitAnswer(
     candidates,
     reply: `Yes, ${what} fits in ${n} spot${n === 1 ? "" : "s"}. The best is ${where} (${lowerStart(best.notes[0]!)}).${unsure}${assumption}`,
   };
+}
+
+/**
+ * plan(goal, steps): the model decided what goes where; each step runs in order as its own command on the room the
+ * steps before it left (code computes and checks every position). A step that can't be done is skipped and named.
+ * The whole result is then checked once against the original room and is always a preview.
+ */
+function runPlan(ctx: RoomContext, cmd: Extract<ChatCommand, { command: "plan" }>, message: string, units: Units): ChatOutcome {
+  let current = ctx.room;
+  const steps: unknown[] = [];
+  const done: string[] = [];
+  const skipped: string[] = [];
+  for (const step of cmd.steps) {
+    const out = execute(roomContext(current), step, message, units);
+    if (out.kind === "applied" || out.kind === "preview") {
+      const removed = step.command === "remove" ? current.items.find((i) => i.id === (out.command as { item: string }).item) : undefined;
+      done.push(removed ? `Removed ${the(removed)}.` : (out.summary ?? out.reply));
+      steps.push(out.command);
+      current = out.room;
+    } else {
+      skipped.push(nameIds(current, out.reply));
+    }
+  }
+  // Each skipped step's own reply, whole: it says why (and may ask a question).
+  if (!done.length) return { kind: "answer", reply: `I couldn't make any of those changes: ${skipped.join(" ")}` };
+  const skips = skipped.length ? ` Skipped: ${skipped.join(" ")}` : "";
+  const summary = `Here's a new layout for ${nameIds(ctx.room, cmd.goal)}. ${done.join(" ")}${skips} It's a preview; confirm to apply it.`;
+  return finish(ctx, current, { command: "plan", goal: cmd.goal, steps }, "preview", summary, "rearrange the room", units);
 }
 
 /**
