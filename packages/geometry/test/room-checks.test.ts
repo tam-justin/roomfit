@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checksFor, isBedHeadboardPair, isHeadboardOf, itemProblems, roomProblems, walkway } from "../src/index.js";
+import { checksFor, isBedHeadboardPair, isHeadboardOf, itemProblems, roomProblems, walkway, WINDOW_BLOCK_HEIGHT } from "../src/index.js";
 import { deg, door, item, rectRoom, room, wallsFrom, windowAt } from "./helpers.js";
 import type { Vec2 } from "@roomfit/schema";
 
@@ -125,6 +125,34 @@ describe("windows and ceiling", () => {
     expect(itemProblems(r, tall, [tall])).toEqual([{ code: "covers_window", level: "warn", message: "covers part of the window", otherId: "win1" }]);
     expect(itemProblems(r, low, [low])).toEqual([]);
     expect(itemProblems(r, away, [away])).toEqual([]);
+  });
+
+  it("only items taller than WINDOW_BLOCK_HEIGHT cover a window, even a floor-length one (sill 0)", () => {
+    // As in "My Friend's Room": a window reaching (nearly) the floor, so every item is taller than its sill.
+    const r = rectRoom(4, 4, { windows: [windowAt("win1", "w4", [0, 2], 3.3, 0)] });
+    const chair = item("chair", [0.25, 2], [0.5, 0.5, 0.9], deg(90));
+    const desk = item("desk", [0.3, 2], [1.2, 0.6, 0.75], deg(90));
+    const atLimit = item("cabinet", [0.2, 2], [0.8, 0.4, WINDOW_BLOCK_HEIGHT], deg(90));
+    const shelf = item("shelf", [0.2, 2], [0.8, 0.3, 1.8], deg(90));
+    for (const low of [chair, desk, atLimit]) expect(itemProblems(r, low, [low])).toEqual([]);
+    expect(itemProblems(r, shelf, [shelf])).toEqual([{ code: "covers_window", level: "warn", message: "covers part of the window", otherId: "win1" }]);
+  });
+
+  it("an item lower than a high sill never covers the window, even above WINDOW_BLOCK_HEIGHT", () => {
+    const r = rectRoom(4, 4, { windows: [windowAt("win1", "w4", [0, 2], 1.2, 1.5)] });
+    const dresser = item("dresser", [0.25, 2], [1.0, 0.5, 1.4], deg(90));
+    const shelf = item("shelf", [0.2, 2], [0.8, 0.3, 1.8], deg(90));
+    expect(itemProblems(r, dresser, [dresser])).toEqual([]);
+    expect(codes(itemProblems(r, shelf, [shelf]))).toEqual(["covers_window"]);
+  });
+
+  it("a mirror has no height threshold: a low chair in front of a full-length mirror covers part of it", () => {
+    const mirror = { ...windowAt("m1", "w4", [0, 2], 0.6, 0.1), kind: "mirror" as const, height: 1.8 };
+    const r = rectRoom(4, 4, { windows: [mirror] });
+    const chair = item("chair", [0.25, 2], [0.5, 0.5, 0.9], deg(90));
+    const stool = item("stool", [0.15, 2], [0.3, 0.3, 0.05], deg(90));
+    expect(itemProblems(r, chair, [chair])).toEqual([{ code: "covers_window", level: "warn", message: "covers part of the mirror", otherId: "m1" }]);
+    expect(itemProblems(r, stool, [stool])).toEqual([]);
   });
 
   it("flags an item taller than the ceiling", () => {

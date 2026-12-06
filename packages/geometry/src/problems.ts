@@ -1,5 +1,5 @@
 import type { Item, Room, Vec2 } from "@roomfit/schema";
-import { roomContext, type RoomContext } from "./zones.js";
+import { blocksWindow, roomContext, type RoomContext } from "./zones.js";
 import { itemRef } from "./names.js";
 import {
   add,
@@ -131,7 +131,7 @@ export function itemProblems(room: Room | RoomContext, item: Item, items?: reado
   }
 
   for (const z of ctx.windowZones) {
-    if (item.size[2] > z.baseZ && rectsOverlap(f, z.rect, -TOLERANCE)) {
+    if (blocksWindow(item.size[2], z) && rectsOverlap(f, z.rect, -TOLERANCE)) {
       out.push({ code: "covers_window", level: "warn", message: `covers part of the ${z.kind}`, otherId: z.windowId });
     }
   }

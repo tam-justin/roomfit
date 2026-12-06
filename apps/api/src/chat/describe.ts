@@ -22,6 +22,8 @@ import { openingName, openingNumber, wallName } from "./names.js";
 
 /** Walls closer than this to an item count as "against" it. */
 export const AGAINST = 0.1;
+/** An item must be this much deeper than wide for its ends to be long sides. */
+export const LONG_SIDE_MARGIN = 0.05;
 const CORNER_JOIN = 0.1;
 
 export function sizeText(size: readonly number[], units: Units): string {
@@ -74,6 +76,36 @@ export function backWallId(room: Room, f: Footprint): string | null {
     if (d < AGAINST && (!best || d < best.d)) best = { id: w.id, d };
   }
   return best?.id ?? null;
+}
+
+/**
+ * How the item stands along a wall: its back (local −y side) against it, a long side along it (an end of an item at
+ * clearly deeper than it is wide, such as a bed's side; never a square item's), or neither. The front and short ends never count: a dresser
+ * facing the wall, or a wardrobe with an end in the corner, is not "against" that wall. Measured from the whole side,
+ * so a wall split into pieces still counts. `within` widens "against" (default AGAINST) to "near".
+ */
+export function alongWall(room: Room, f: Footprint, wallId: string, within = AGAINST): "back" | "long side" | null {
+  const w = room.walls.find((x) => x.id === wallId);
+  if (!w || w.open) return null;
+  const wl = dist(w.a, w.b);
+  if (wl < 1e-6) return null;
+  const wu = scale(sub(w.b, w.a), 1 / wl);
+  const [ux, uy] = footprintAxes(f);
+  // Parallel, close, and overlapping the wall's own span (by 10 cm, or half the side if shorter): a side that only ends
+  // near the end of a collinear wall piece is against the next piece, not this one.
+  const on = (mid: Vec2, dir: Vec2, len: number) => {
+    if (Math.abs(dot(wu, dir)) < 0.98) return false;
+    const p = sub(mid, scale(dir, len / 2));
+    const q = add(mid, scale(dir, len / 2));
+    if (segmentDistance(p, q, w.a, w.b) >= within) return false;
+    const [t0, t1] = [dot(sub(p, w.a), wu), dot(sub(q, w.a), wu)];
+    return Math.min(Math.max(t0, t1), wl) - Math.max(Math.min(t0, t1), 0) >= Math.min(0.1, len / 2) - 1e-9;
+  };
+  if (on(add(f.center, scale(uy, -f.depth / 2)), ux, f.width)) return "back";
+  if (f.depth > f.width + LONG_SIDE_MARGIN) {
+    for (const s of [1, -1]) if (on(add(f.center, scale(ux, (s * f.width) / 2)), uy, f.depth)) return "long side";
+  }
+  return null;
 }
 
 /** First wall hit by a ray, with the hit point. */

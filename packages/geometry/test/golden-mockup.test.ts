@@ -101,6 +101,18 @@ describe("golden: the mockup's sample room", () => {
     expect(o.desk).not.toContain("covers part of the window");
   });
 
+  // Differs from the mockup on purpose: its window rule is a fixed "taller than 1.1 m"; ours is "taller than the sill
+  // and than WINDOW_BLOCK_HEIGHT (1.0 m)". mockupRoom gives the window a 1.1 m sill, so the golden tests above agree;
+  // with a lower sill an item between 1.0 and 1.1 m covers the window for us and not for the mockup.
+  it("differs on purpose: with a 0.9 m sill a 1.05 m cabinet covers the window for us, not for the mockup", () => {
+    const items = START.map((i) => (i.id === "shelf" ? { ...i, y: 1.6, h: 1.05 } : i));
+    const r = mockupRoom(ROOM, items);
+    r.windows[0] = { ...r.windows[0]!, base_z: 0.9 };
+    const shelf = r.items.find((i) => i.id === "shelf")!;
+    expect(itemProblems(r, shelf).map((p) => p.message)).toContain("covers part of the window");
+    expect(theirs(items).shelf).not.toContain("covers part of the window");
+  });
+
   it("hand-checked: an item pushed through the right wall", () => {
     const items = START.map((i) => (i.id === "ns" ? { ...i, x: 4.1 } : i));
     expect(ours(items).ns).toEqual(theirs(items).ns);

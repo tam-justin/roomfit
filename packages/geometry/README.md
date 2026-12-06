@@ -17,8 +17,10 @@ import { checksFor, findSpots, itemProblems, roomProblems, walkway, setWallLengt
 - Door `hinge: "left" | "right"` is as seen **standing inside the room facing the door**. Swing zone = quarter disc of
   radius = door width centred on the hinge, on the swing side. `swing: "out"` needs no clearance inside. Unknown swing
   is assumed to open inward; unknown hinge uses both quarter discs; either marks the zone `uncertain`.
-- Window zone = strip `WINDOW_ZONE_DEPTH` (0.3 m) deep in front of the window; an item covers it when `height > base_z`.
-  Mirrors work the same way ("covers part of the mirror").
+- Window zone = strip `WINDOW_ZONE_DEPTH` (0.3 m) deep in front of the window; an item covers it when it is taller than both `base_z` and
+  `WINDOW_BLOCK_HEIGHT` (1.0 m), so chairs, desks and beds in front of a window are fine (`blocksWindow`).
+  Mirrors have the same strip but no height threshold: anything taller than the mirror's bottom edge covers part of
+  it ("covers part of the mirror").
 - Open walls (`open: true`) are passable (no walkway erosion, they are also entries) but stay edges of the boundary.
 - Every function that takes `room: Room | RoomContext` accepts a precomputed `roomContext(room)` to avoid rebuilding
   the boundary on every call (useful while dragging).

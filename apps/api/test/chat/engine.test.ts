@@ -247,6 +247,70 @@ describe("commands are applied only when the checks pass", () => {
     expectNoNewBad(room, after);
   });
 
+  it("a bed already along the wall it's asked to go against stays put (long side on the wall, head on the other)", async () => {
+    // As in "My Friend's Room": the bed in a corner, its long side along the longest wall (wall 3) with a 2 cm gap,
+    // its head end against wall 2. Its back (local −y) is not against wall 3, but it is already against it.
+    const room = bedroom();
+    room.items = room.items.filter((i) => i.type !== "nightstand" && i.type !== "chair");
+    Object.assign(room.items.find((i) => i.id === "i0")!, { center: [3.6 - 2.03 / 2, 3.2 - 0.02 - 1.52 / 2], angle: Math.PI / 2, back_wall_id: null });
+    const ask = (r: Room, wall: string) => chat(r, `move the bed against ${wall}`, [say({ command: "move", item: "i0", to: { target: wall, relation: "against" } })]);
+    const { out } = await ask(room, "wall 3");
+    expect(out).toEqual({ kind: "answer", reply: "The bed is already against wall 3: its long side is along it. I left it where it is." });
+    // Its head end is its back, so wall 2 gets the other reply.
+    expect((await ask(room, "wall 2")).out.reply).toBe("The bed is already against wall 2: its back is against it. I left it where it is.");
+
+    // 30 cm off wall 3, still parallel to it: it slides over to the wall without turning.
+    room.items.find((i) => i.id === "i0")!.center[1] -= 0.3;
+    const after = changed((await ask(room, "wall 3")).out);
+    const bed = after.items.find((i) => i.id === "i0")!;
+    expect(normalizeAngle(bed.angle)).toBeCloseTo(Math.PI / 2, 9); // not flipped end for end
+    expect(bed.center[1]).toBeCloseTo(3.2 - 0.05 - 1.52 / 2, 6);
+    expectNoNewBad(room, after);
+
+    // The other way round (head towards wall 4, in the middle of the wall): still slides without flipping.
+    const flipped = structuredClone(room);
+    Object.assign(flipped.items.find((i) => i.id === "i0")!, { center: [1.8, 2.12], angle: -Math.PI / 2 });
+    const kept = changed((await ask(flipped, "wall 3")).out).items.find((i) => i.id === "i0")!;
+    expect(normalizeAngle(kept.angle)).toBeCloseTo(normalizeAngle(-Math.PI / 2), 9);
+    expect(kept.center[1]).toBeCloseTo(3.2 - 0.05 - 1.52 / 2, 6);
+
+    // Farther than NEXT_TO_GAP (here 1 m off wall 3), its back goes to the wall as before: it turns head-first.
+    room.items.find((i) => i.id === "i0")!.center[1] -= 0.7;
+    const far = changed((await ask(room, "wall 3")).out).items.find((i) => i.id === "i0")!;
+    expect(far.back_wall_id).toBe("w2");
+  });
+
+  it("only the back or a long side counts as already against a wall: a front or short end still moves", async () => {
+    const room = bedroom();
+    room.items = room.items.filter((i) => i.type !== "nightstand" && i.type !== "chair" && i.type !== "bed");
+    // A dresser facing wall 3 (front on the wall, as when the scan got its facing wrong): turned so its back meets it.
+    room.items.push(extra("dr", "Dresser", "dresser", [1.0, 3.2 - 0.25], [1.0, 0.5, 0.9], 0));
+    let { out } = await chat(room, "put the dresser against wall 3", [say({ command: "move", item: "dr", to: { target: "wall 3", relation: "against" } })]);
+    expect(changed(out).items.find((i) => i.id === "dr")!.back_wall_id).toBe("w2");
+
+    // A wardrobe with its back on wall 1 and a short end on wall 4, asked to go against wall 4: its back goes there.
+    room.items = room.items.filter((i) => i.id !== "dr");
+    room.items.push(extra("wd", "Wardrobe", "wardrobe", [0.5, 1.6], [1.0, 0.6, 1.9], -Math.PI / 2));
+    room.items.find((i) => i.id === "wd")!.center = [0.3, 2.5];
+    ({ out } = await chat(room, "put the wardrobe against wall 4", [say({ command: "move", item: "wd", to: { target: "wall 4", relation: "against" } })]));
+    expect(out.kind).toBe("answer"); // its back already is
+    const wd = room.items.find((i) => i.id === "wd")!;
+    Object.assign(wd, { center: [3.6 - 0.3 - 0.01, 3.2 - 0.5 - 0.01], angle: -Math.PI / 2 });
+    ({ out } = await chat(room, "put the wardrobe against wall 3", [say({ command: "move", item: "wd", to: { target: "wall 3", relation: "against" } })]));
+    expect(changed(out).items.find((i) => i.id === "wd")!.back_wall_id).toBe("w2");
+  });
+
+  it("an item near the end of a collinear wall piece is not against that piece", async () => {
+    // Wall 3 (w2, y = 3.2) split at x = 1.0: the dresser stands on the x > 1 piece, its back ending 5 cm short of the split.
+    const room = splitWall(bedroom(), "w2", 2.6);
+    room.items = room.items.filter((i) => i.type !== "nightstand" && i.type !== "chair" && i.type !== "bed");
+    room.items.push(extra("dr", "Dresser", "dresser", [1.45, 3.2 - 0.25], [0.8, 0.5, 0.9], Math.PI));
+    const other = room.walls.find((w) => Math.max(w.a[0], w.b[0]) <= 1.0 + 1e-9 && w.a[1] === 3.2)!;
+    const { out } = await chat(room, "move the dresser against the short piece", [say({ command: "move", item: "dr", to: { target: other.id, relation: "against" } })]);
+    expect(out.kind).toBe("applied");
+    expect(changed(out).items.find((i) => i.id === "dr")!.back_wall_id).toBe(other.id);
+  });
+
   it("remove returns a preview without the item", async () => {
     const room = bedroom();
     const { out } = await chat(room, "get rid of the desk", [say({ command: "remove", item: "i3" })]);
@@ -370,8 +434,15 @@ describe("walls, doors, windows and items are named as the app shows them", () =
     const room = splitIds();
     const { out, ai } = await chat(room, "put the bed against wall 4", [say({ command: "move", item: "i0", to: { target: "wall 4", relation: "against" } })]);
     expect(ai.calls[0]!.system).toContain("- wall 5: 320 cm long, meets wall 4 and wall 1 (approximate)");
-    expect(changed(out).items.find((i) => i.id === "i0")!.back_wall_id).toBe("w2");
-    expect(out.reply).toMatch(/^Moved the bed against wall 4: /);
+    // The bed already stands with its back on w2 ("wall 4"): code finds that wall and leaves the bed there.
+    expect(out).toEqual({ kind: "answer", reply: "The bed is already against wall 4: its back is against it. I left it where it is." });
+    // Off the wall, the same request moves it there.
+    const away = splitIds();
+    away.items[0]!.center = [1.8, 1.6];
+    const moved = await chat(away, "put the bed against wall 4", [say({ command: "move", item: "i0", to: { target: "wall 4", relation: "against" } })]);
+    expect(changed(moved.out).items.find((i) => i.id === "i0")!.back_wall_id).toBe("w2");
+    expect(moved.out.reply).toMatch(/^Moved the bed against wall 4: /);
+    expect(moved.out.reply).not.toMatch(noIds);
     expect(out.reply).not.toMatch(noIds);
     expect(["w0", "w1", "w1-2", "w2", "w-gap-2"].map((id) => wallName(room, id))).toEqual(["wall 1", "wall 2", "wall 3", "wall 4", "wall 5"]);
     expect(["wall 3", "wall 5", "w-gap-2", "wall w1-2"].map((t) => resolveRef(room, t, ["wall"]))).toEqual([
