@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findSpots, footprint, itemProblems, rectsOverlap, walkway } from "../src/index.js";
+import { findSpots, footprint, itemProblems, rectsOverlap, walkway, WINDOW_ZONE_DEPTH } from "../src/index.js";
 import { deg, door, item, rectRoom, room, wallsFrom, windowAt } from "./helpers.js";
 import type { Item, Room, Vec2 } from "@roomfit/schema";
 
@@ -85,6 +85,27 @@ describe("findSpots", () => {
       for (const o of r.items) expect(rectsOverlap(footprint(it), footprint(o), 0.0499)).toBe(false);
       expect(s.wallIds.length).toBeGreaterThan(0); // tall items stand against a wall
     }
+  });
+
+  it("offers spots in front of a floor-length window for low items, never for tall ones", () => {
+    const r = rectRoom(4, 4, { doors: [door("d1", "w1", [3, 0], 0.8)], windows: [windowAt("win1", "w4", [0, 2], 3.3, 0)] });
+    const strip = { center: [WINDOW_ZONE_DEPTH / 2, 2] as Vec2, angle: 0, width: WINDOW_ZONE_DEPTH, depth: 3.3 };
+    const inStrip = (s: { center: Vec2; angle: number }, size: [number, number]) =>
+      rectsOverlap({ center: s.center, angle: s.angle, width: size[0], depth: size[1] }, strip, -0.01);
+    const desk = findSpots(r, { width: 1.2, depth: 0.6, height: 0.75 }, { maxSpots: 400 });
+    expect(desk.spots.some((s) => inStrip(s, [1.2, 0.6]))).toBe(true);
+    const shelf = findSpots(r, { width: 0.8, depth: 0.3, height: 1.8 }, { maxSpots: 400 });
+    expect(shelf.spots.length).toBeGreaterThan(0);
+    expect(shelf.spots.some((s) => inStrip(s, [0.8, 0.3]))).toBe(false);
+  });
+
+  it("never offers spots in front of a full-length mirror, even for low items", () => {
+    const mirror = { ...windowAt("m1", "w4", [0, 2], 1.0, 0.05), kind: "mirror" as const, height: 1.9 };
+    const r = rectRoom(4, 4, { doors: [door("d1", "w1", [3, 0], 0.8)], windows: [mirror] });
+    const strip = { center: [WINDOW_ZONE_DEPTH / 2, 2] as Vec2, angle: 0, width: WINDOW_ZONE_DEPTH, depth: 1.0 };
+    const res = findSpots(r, { width: 0.5, depth: 0.5, height: 0.9 }, { maxSpots: 400 });
+    expect(res.spots.length).toBeGreaterThan(0);
+    for (const s of res.spots) expect(rectsOverlap({ center: s.center, angle: s.angle, width: 0.5, depth: 0.5 }, strip, -0.01)).toBe(false);
   });
 
   it("refuses spots that would cut off the walkway to another item", () => {

@@ -624,10 +624,12 @@ test.describe("E13: doors and windows", () => {
 
 test.describe("E14: dismissing a check", () => {
   test("a dismissed warning moves to 'Show dismissed', stays dismissed after a save and reload, and can be restored", async ({ page, request }) => {
-    // Put the desk chair under the window first: covering a window is a warning the user may dismiss.
+    // Put the desk chair under the window first, made 1.8 m tall: a tall item covering a window is a warning the user
+    // may dismiss (items up to WINDOW_BLOCK_HEIGHT, 1 m, never cover one).
     const r = await scannedRoom(request, "e14", NAME);
     const layout = structuredClone(r.detail.layout!);
-    Object.assign(itemNamed(layout, "Desk chair"), { center: [3.3, 1.8], angle: Math.PI / 2 });
+    const chair = itemNamed(layout, "Desk chair");
+    Object.assign(chair, { center: [3.3, 1.8], angle: Math.PI / 2, size: [chair.size[0], chair.size[1], 1.8] });
     await apiOk(request, r.token, "PUT", `/rooms/${r.roomId}/layout`, { baseVersion: 1, layout, units: "ft" });
     await signIn(page, r.email);
     await openRoom(page, r.roomId, NAME);

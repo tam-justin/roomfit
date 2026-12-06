@@ -47,7 +47,7 @@ const failures = createStorageFailureSwitches(storage, { cacheMs: 1000 });
 const CHAT_REPLIES: Record<string, object> = {
   // Applied: a square chair turned 90° keeps its footprint.
   "turn the desk chair 90 degrees": { command: "rotate", item: "desk chair", degrees: 90 },
-  // Applied (covers part of the window, which is only a heads-up).
+  // Applied: back against the window wall (a chair is too low to cover the window).
   "move the desk chair under the window": { command: "move", item: "desk chair", to: { target: "window", relation: "under" } },
   // Applied: free-standing beside the bed.
   "put the desk chair next to the bed": { command: "place_near", item: "desk chair", target: "bed", side: null },

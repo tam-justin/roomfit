@@ -23,7 +23,7 @@ import {
   sub,
   type Footprint,
 } from "./vec.js";
-import type { RoomContext } from "./zones.js";
+import { blocksWindow, type RoomContext } from "./zones.js";
 
 /** Size of the thing to place, metres. `width` runs along the item's local x axis. */
 export interface FitSpec {
@@ -86,7 +86,10 @@ export interface FitResult {
   uncertain: string | null;
 }
 
-/** Items taller than this must stand against a wall (mockup rule). */
+/**
+ * Items taller than this must stand against a wall (mockup rule). A separate rule from WINDOW_BLOCK_HEIGHT (1.0 m, which
+ * items may cover a window): an item between the two covers a window but need not stand against a wall.
+ */
 export const TALL_HEIGHT = 1.1;
 /** Distance within which unconfirmed geometry or an unknown door swing makes a spot uncertain. */
 export const NEAR = 0.3;
@@ -181,7 +184,7 @@ export function findSpots(room: Room | RoomContext, spec: FitSpec, opts: FindSpo
       if (allUncertain) doorUncertainFails++;
       return "door";
     }
-    for (const z of ctx.windowZones) if (h > z.baseZ && rectsOverlap(f, z.rect, -TOLERANCE)) return "window";
+    for (const z of ctx.windowZones) if (blocksWindow(h, z) && rectsOverlap(f, z.rect, -TOLERANCE)) return "window";
     return null;
   };
 

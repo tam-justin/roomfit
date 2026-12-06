@@ -44,6 +44,8 @@ export {
   openingFrame,
   roomContext,
   WINDOW_ZONE_DEPTH,
+  WINDOW_BLOCK_HEIGHT,
+  blocksWindow,
   windowZone,
   type DoorZone,
   type Entry,

@@ -15,6 +15,12 @@ import {
 
 /** Depth of the strip in front of a window that a tall item must stay out of. */
 export const WINDOW_ZONE_DEPTH = 0.3;
+/**
+ * Only items taller than this (and than the sill) count as covering a window: a chair, desk, bed or nightstand in
+ * front of a window is normal, a wardrobe or bookshelf is not. Mirrors don't use it: anything taller than a mirror's
+ * bottom edge covers part of it.
+ */
+export const WINDOW_BLOCK_HEIGHT = 1.0;
 /** How far into the room the walkway search starts from a door. */
 export const ENTRY_DEPTH = 0.6;
 
@@ -44,6 +50,14 @@ export interface WindowZone {
   /** The strip in front of the window, WINDOW_ZONE_DEPTH deep. */
   rect: Footprint;
   baseZ: number;
+}
+
+/**
+ * Whether an item this tall blocks the window or mirror when it stands in the zone: taller than the sill (bottom edge)
+ * and, for a window, also taller than WINDOW_BLOCK_HEIGHT.
+ */
+export function blocksWindow(height: number, zone: Pick<WindowZone, "baseZ" | "kind">): boolean {
+  return height > zone.baseZ && (zone.kind === "mirror" || height > WINDOW_BLOCK_HEIGHT);
 }
 
 /** A place where the walkway search can start: a door or an open wall. */
