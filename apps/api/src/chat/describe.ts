@@ -18,6 +18,7 @@ import {
   type RoomContext,
   type Units,
 } from "@roomfit/geometry";
+import { MAX_PLAN_STEPS } from "./commands.js";
 import { openingName, openingNumber, wallName } from "./names.js";
 
 /** Walls closer than this to an item count as "against" it. */
@@ -260,7 +261,7 @@ export function describeRoom(ctx: RoomContext, units: Units): string {
 }
 
 export function systemPrompt(ctx: RoomContext, units: Units): string {
-  return `You are Roomfit's room-planning assistant. Turn the user's latest message into exactly ONE command, written as a single JSON object. Program code resolves the references, works out positions and checks the result; you never give coordinates or measurements of your own.
+  return `You are Roomfit's room-planning assistant. Turn the user's latest message into ONE JSON object: a single command, or a plan. Program code resolves the references, works out positions and checks the result; you never give coordinates or measurements of your own.
 
 Commands (use exactly these shapes):
 {"command":"move","item":"<item ID>","to":{"target":"<an item ID, or a wall, door, window or mirror by its listed name, or null>","relation":"under" | "next to" | "against" | "opposite" | "center of room"}}
@@ -269,6 +270,7 @@ Commands (use exactly these shapes):
 {"command":"remove","item":"<item ID>"}
 {"command":"find_spot","size":"<the size text exactly as the user wrote it, e.g. 180 x 90 x 85 cm>","name":"<what the thing is, or null>"}
 {"command":"suggest_layout","goal":"<the user's goal in a few words, e.g. more walking space>"}
+{"command":"plan","goal":"<the goal in a few words, e.g. study room>","steps":[<1 to ${MAX_PLAN_STEPS} move, rotate, place_near or remove commands, in the shapes above>]}
 {"command":"clarify","question":"<one short question>"}
 {"command":"answer","text":"<a short answer>"}
 
@@ -281,7 +283,10 @@ Rules:
 - If the user's words could mean more than one item (for example "the chair" when there are two chairs) and nothing earlier in the conversation settles it, put the user's words in "item" (e.g. "chair") instead of picking an ID.
 - "Will it fit?", "is there room for ...", "where could I put a ..." with a size → find_spot, copying the size text from the user. Without a size → clarify asking for the size.
 - "under the window" → move with relation "under" and the window's name (e.g. "window 1"). "against wall 3" → relation "against" with target "wall 3". "in the middle of the room" → relation "center of room" with target null. "next to X" → place_near.
-- Rearranging the whole room or "give me more space" → suggest_layout.
+- Several changes in one message, or "redesign", "rearrange" or "make it a <kind of room>" with a style or purpose → plan. Choose the arrangement yourself with common furniture sense (bed head against a wall, desk near a window, chair at the desk, nightstand beside the bed, keep the path from the door clear), using only the room facts listed below.
+- In a plan the steps run in order, so move big items first. Each step follows the same naming rules as a single command.
+- If something is in the spot where an item should go, add an earlier step that moves it somewhere sensible first. Use the room facts below to see what is where. Keep the whole plan to at most ${MAX_PLAN_STEPS} steps.
+- Plain "give me more space" or "more room to walk" with no other goal → suggest_layout.
 - Use answer only for questions about the room that need no change and no fit check, using the facts below. Keep it short.
 - Reply with the JSON object only, no other text.
 

@@ -1,5 +1,5 @@
 import type { Room, Vec2 } from "@roomfit/schema";
-import { checksFor, footprint, roomContext, roomProblems, type RoomContext, type Units } from "@roomfit/geometry";
+import { checksFor, footprint, formatLength, roomContext, roomProblems, WALKWAY, type RoomContext, type Units } from "@roomfit/geometry";
 import { backWallId, the } from "./describe.js";
 import type { ChatOutcome } from "./engine.js";
 
@@ -28,7 +28,7 @@ export function issues(ctx: RoomContext, units: Units): Map<string, Issue> {
     for (const id of reach.itemIds) {
       const it = ctx.room.items.find((i) => i.id === id);
       if (!it) continue;
-      out.set(`reach|${id}`, { key: `reach|${id}`, code: "reach", level: reach.level, reason: `You couldn't reach ${the(it)} from the door with a 50 cm walkway` });
+      out.set(`reach|${id}`, { key: `reach|${id}`, code: "reach", level: reach.level, reason: `You couldn't reach ${the(it)} from the door with a ${formatLength(WALKWAY, units)} walkway` });
     }
   }
   return out;
@@ -97,5 +97,5 @@ export function finish(
   const checked = notes.length
     ? `Nothing overlaps and the doors still open. Heads up: ${notes.join("; ")}.`
     : "I checked overlaps, walls, doors, windows and the walkway: nothing new is in the way.";
-  return { kind, command, room: after, reply: `${summary} ${checked}` };
+  return { kind, command, room: after, reply: `${summary} ${checked}`, summary };
 }

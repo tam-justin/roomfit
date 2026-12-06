@@ -333,6 +333,178 @@ describe("commands are applied only when the checks pass", () => {
   });
 });
 
+describe("plans: several commands in one turn", () => {
+  const plan = (goal: string, steps: unknown[]) => say({ command: "plan", goal, steps });
+
+  it("parseCommand accepts a plan of 1 to 8 edit steps, and nothing else in it", () => {
+    const move = { command: "move", item: "i3", to: { target: "window 1", relation: "under" } };
+    expect(parseCommand(plan("study room", [move, { command: "rotate", item: "i4", degrees: 90 }]))).toMatchObject({ ok: true, command: { command: "plan", goal: "study room" } });
+    expect(parseCommand(plan("study room", [])).ok).toBe(false);
+    expect(parseCommand(plan("study room", Array(9).fill(move))).ok).toBe(false);
+    expect(parseCommand(plan("study room", Array(8).fill(move))).ok).toBe(true);
+    expect(parseCommand(plan("", [move])).ok).toBe(false);
+    // No nested plans, fit checks or layouts inside a plan.
+    expect(parseCommand(plan("x", [{ command: "suggest_layout", goal: "space" }])).ok).toBe(false);
+    expect(parseCommand(plan("x", [{ command: "plan", goal: "y", steps: [move] }])).ok).toBe(false);
+    expect(systemPrompt(roomContext(bedroom()), "cm")).toContain('{"command":"plan","goal":');
+  });
+
+  it("runs every step in order on the room the earlier steps left, and previews the result", async () => {
+    const room = bedroom();
+    const { out } = await chat(room, "make this a study: desk under the window, turn the chair", [
+      plan("study room", [{ command: "move", item: "i3", to: { target: "window 1", relation: "under" } }, { command: "rotate", item: "i4", degrees: 90 }]),
+    ]);
+    expect(out.kind).toBe("preview");
+    const after = changed(out);
+    const desk = after.items.find((i) => i.id === "i3")!;
+    const chair = after.items.find((i) => i.id === "i4")!;
+    expect(desk.back_wall_id).toBe("w1");
+    expect(chair.angle).toBeCloseTo(normalizeAngle(room.items.find((i) => i.id === "i4")!.angle + Math.PI / 2), 6);
+    expect([desk.origin, chair.origin]).toEqual(["chat", "chat"]);
+    expectNoNewBad(room, after);
+    expect(room.items.find((i) => i.id === "i3")!.back_wall_id).not.toBe("w1"); // the input room is untouched
+    expect(out).toMatchObject({
+      command: {
+        command: "plan",
+        goal: "study room",
+        steps: [
+          { command: "move", item: "i3", to: { target: "win0", relation: "under" } },
+          { command: "rotate", item: "i4", degrees: 90 },
+        ],
+      },
+    });
+    expect(out.reply).toMatch(/^Here's a new layout for study room\. Moved the desk under the window: it's now .*\. Turned the desk chair 90° counter-clockwise\. It's a preview; confirm to apply it\. /);
+    expect(out.reply).toContain("nothing new is in the way");
+    expect(out.reply).not.toMatch(/\b(i\d|w\d|win\d)\b/);
+  });
+
+  it("a remove step carries its room forward like any other step", async () => {
+    const room = bedroom();
+    const { out } = await chat(room, "clear out the desk and turn the chair", [plan("reading corner", [{ command: "remove", item: "i3" }, { command: "rotate", item: "i4", degrees: 90 }])]);
+    const after = changed(out);
+    expect(after.items.map((i) => i.id)).toEqual(["i0", "i1", "i2", "i4"]);
+    expect(out.reply).toMatch(/^Here's a new layout for reading corner\. Removed the desk\. Turned the desk chair 90°/);
+  });
+
+  it("a step that can't be done is skipped and named; the others still happen", async () => {
+    const room = bedroom();
+    const { out } = await chat(room, "desk under the window and move the piano", [
+      plan("study room", [{ command: "move", item: "piano", to: { target: "wall 3", relation: "against" } }, { command: "move", item: "i3", to: { target: "window 1", relation: "under" } }]),
+    ]);
+    expect(out.kind).toBe("preview");
+    expect(changed(out).items.find((i) => i.id === "i3")!.back_wall_id).toBe("w1");
+    expect(out).toMatchObject({ command: { steps: [{ command: "move", item: "i3" }] } });
+    expect(out.reply).toMatch(/Skipped: I couldn't find "piano" in this room\. The furniture here is: .*Which one did you mean\? It's a preview; confirm to apply it\./);
+  });
+
+  it("a step blocked by something a later step moves away is tried again after the others", async () => {
+    const room = bedroom();
+    room.items.push(extra("s1", "Sofa", "sofa", [3.35, 1.8], [1.6, 0.5, 0.7], Math.PI / 2));
+    expect(badKeys(room).size).toBe(0);
+    const { out } = await chat(room, "desk under the window, sofa out of the way", [
+      plan("study room", [
+        { command: "move", item: "i3", to: { target: "window 1", relation: "under" } },
+        { command: "move", item: "s1", to: { target: "wall 4", relation: "against" } },
+      ]),
+    ]);
+    expect(out.kind).toBe("preview");
+    const after = changed(out);
+    expect(after.items.find((i) => i.id === "s1")!.back_wall_id).toBe("w3");
+    expect(after.items.find((i) => i.id === "i3")!.back_wall_id).toBe("w1");
+    expect([...badKeys(after)].filter((k) => !badKeys(room).has(k))).toEqual([]); // the walkway note is only a heads-up
+    // Done in the order they happened; nothing left skipped.
+    expect(out).toMatchObject({ command: { steps: [{ item: "s1" }, { item: "i3" }] } });
+    expect(out.reply).toMatch(/^Here's a new layout for study room\. Moved the sofa against wall 4: .* Moved the desk under the window: /);
+    expect(out.reply).not.toContain("Skipped");
+    // Without the plan the desk step alone is refused: the second pass is what made it work.
+    const alone = await chat(room, "desk under the window", [say({ command: "move", item: "i3", to: { target: "window 1", relation: "under" } })]);
+    expect(alone.out).toMatchObject({ kind: "refused", reasons: ["The sofa is in the way"] });
+  });
+
+  it("a step still refused on the second pass is skipped once, with its reason", async () => {
+    const room = bedroom();
+    room.items.push(extra("s1", "Sofa", "sofa", [3.35, 1.8], [1.6, 0.5, 0.7], Math.PI / 2));
+    const { out } = await chat(room, "desk under the window, turn the chair", [
+      plan("study room", [{ command: "move", item: "i3", to: { target: "window 1", relation: "under" } }, { command: "rotate", item: "i4", degrees: 90 }]),
+    ]);
+    expect(changed(out).items.find((i) => i.id === "i3")).toEqual(room.items.find((i) => i.id === "i3"));
+    expect(out.reply.match(/I can't move the desk under the window: The sofa is in the way\./g)).toHaveLength(1);
+    expect(out.reply).toMatch(/ Skipped: I can't move the desk under the window: The sofa is in the way\. It's a preview/);
+  });
+
+  it("only refused steps are tried again: an unknown item is named once", async () => {
+    const { out } = await chat(bedroom(), "move the piano and turn the chair", [plan("music room", [{ command: "remove", item: "piano" }, { command: "rotate", item: "i4", degrees: 90 }])]);
+    expect(out.reply.match(/I couldn't find "piano"/g)).toHaveLength(1);
+  });
+
+  it("a refused step is not redone after a later step was placed by (or moved) the same item", async () => {
+    // Turning the bed 90° is refused only because of the nightstands; removing them lets the second pass turn it.
+    const steps = [
+      { command: "rotate", item: "i0", degrees: 90 },
+      { command: "remove", item: "i1" },
+      { command: "remove", item: "i2" },
+    ];
+    const free = await chat(bedroom(), "turn the bed, no nightstands", [plan("guest room", steps)]);
+    const bed0 = bedroom().items.find((i) => i.id === "i0")!;
+    expect(changed(free.out).items.find((i) => i.id === "i0")!.angle).toBeCloseTo(normalizeAngle(bed0.angle + Math.PI / 2), 6);
+    expect(free.out.reply).not.toContain("Skipped");
+
+    // With the chair then placed next to the bed, turning the bed afterwards would leave the chair beside its old spot.
+    const { out } = await chat(bedroom(), "turn the bed, no nightstands, chair by the bed", [plan("guest room", [...steps, { command: "place_near", item: "i4", target: "i0", side: null }])]);
+    const after = changed(out);
+    expect(after.items.find((i) => i.id === "i0")).toEqual(bed0);
+    expect(after.items.find((i) => i.id === "i4")!.origin).toBe("chat");
+    expect(out.reply).toMatch(/ Skipped: I didn't turn the bed: The bed overlaps Nightstand 1; The bed overlaps Nightstand 2\. It's a preview/);
+  });
+
+  it("in feet and inches no reply says cm", async () => {
+    const room = bedroom();
+    room.items.push(extra("s1", "Sofa", "sofa", [3.35, 1.8], [1.6, 0.5, 0.7], Math.PI / 2));
+    // The same plan as the second-pass test leaves Nightstand 1 out of reach: the heads-up names the walkway width.
+    const { out } = await chat(room, "desk under the window, sofa out of the way", [
+      plan("study room", [{ command: "move", item: "i3", to: { target: "window 1", relation: "under" } }, { command: "move", item: "s1", to: { target: "wall 4", relation: "against" } }]),
+    ], "ft");
+    expect(out.reply).toContain("You couldn't reach Nightstand 1 from the door with a 1′ 8″ walkway");
+    expect(out.reply).not.toMatch(/\bcm\b/);
+    // A refused move whose reason is findSpots' own message.
+    const big = bedroom();
+    big.items = [extra("t1", "Table", "table", [1.8, 1.9], [3.4, 1.2, 0.75])];
+    const refused = await chat(big, "move the table against wall 2", [say({ command: "move", item: "t1", to: { target: "wall 2", relation: "against" } })], "ft");
+    expect(refused.out.reply).toMatch(/[0-9]″ (gap|walkway)/);
+    expect(refused.out.reply).not.toMatch(/\bcm\b/);
+    const fit = await chat(room, "will a 390 x 390 x 75 cm rug fit?", [say({ command: "find_spot", size: "390 x 390 x 75 cm", name: "rug" })], "ft");
+    expect(fit.out.reply).toMatch(/with a 2″ gap/);
+    expect(fit.out.reply).not.toMatch(/\bcm\b/);
+  });
+
+  it("when no step can be done the turn is an answer that says why", async () => {
+    const { out } = await chat(bedroom(), "move the piano", [plan("music room", [{ command: "remove", item: "piano" }])]);
+    expect(out.kind).toBe("answer");
+    expect(out.reply).toMatch(/^I couldn't make any of those changes: I couldn't find "piano" in this room\./);
+  });
+
+  it("nothing in a plan may block a door: such a step is refused and the rest is checked against the original room", async () => {
+    const room = bedroom();
+    // A tall bookshelf beside the door's swing; turned 90° it would swing into it.
+    room.items.push(extra("b1", "Tall bookshelf", "bookshelf", [0.4, 1.3], [0.8, 0.3, 1.8]));
+    expect(badKeys(room).size).toBe(0);
+    expect(roomProblems(room).b1 ?? []).toEqual([]);
+    const { out } = await chat(room, "turn the bookshelf and the desk", [plan("tidy room", [{ command: "rotate", item: "b1", degrees: 90 }, { command: "rotate", item: "i3", degrees: 180 }])]);
+    const after = changed(out);
+    expect(after.items.find((i) => i.id === "b1")).toEqual(room.items.find((i) => i.id === "b1"));
+    expect(after.items.find((i) => i.id === "i3")!.angle).toBeCloseTo(normalizeAngle(room.items.find((i) => i.id === "i3")!.angle + Math.PI), 6);
+    expect(Object.values(roomProblems(after)).flat().filter((p) => p.code === "blocks_door")).toEqual([]);
+    expect(out.reply).toMatch(/Skipped: I didn't turn the tall bookshelf: .*door/);
+
+    // The plan's final check is finish() against the original room: a combined result that blocks the door is refused.
+    const blocked = placeItem(room, "b1", room.items.find((i) => i.id === "b1")!.center, Math.PI / 2);
+    expect(finish(roomContext(room), blocked, { command: "plan" }, "preview", "Here's a new layout.", "rearrange the room", "cm")).toMatchObject({
+      kind: "refused",
+      reply: expect.stringMatching(/^I didn't rearrange the room: .*door/),
+    });
+  });
+});
+
 describe("dismissed warnings", () => {
   const dismissed = [{ key: "unreachable|i9|", fingerprint: "abc", at: "2026-11-26T10:00:00.000Z" }];
 
